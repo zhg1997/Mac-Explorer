@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -76,6 +77,8 @@ public sealed class StorageManagerWindow : Window
     private readonly TextBlock _aiText = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Opacity = 0.92, Text = "扫描后点击「生成 AI 清理建议」：已配置模型时由 Copilot 模型分析，未配置时使用内置规则建议；随后可在下方勾选项目一键清理。" };
     private Button _aiButton = null!;
     private Button _aiCleanButton = null!;
+    private Button _evictButton = null!;
+    private bool _evicting;
     private readonly StackPanel _aiCandidatesPanel = new() { Spacing = 6 };
     private readonly TextBlock _aiSummaryText = new() { FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap };
     private readonly List<CleanCandidate> _candidates = [];
@@ -167,7 +170,7 @@ public sealed class StorageManagerWindow : Window
         var scrollStack = new StackPanel { Spacing = 14 };
         scrollStack.Children.Add(BuildSection("磁盘概览", "所有已挂载卷的容量与可用空间（实时读取）", _volumesPanel));
         scrollStack.Children.Add(BuildSection("存储空间可视化", "文件类型占比与目录占用树图（面积 = 占用大小，点击色块在访达中显示）", _visualPanel));
-        scrollStack.Children.Add(BuildSection("大文件 Top 30", "占用空间最大的文件（≥10 MB）；iCloud 云盘本地副本单独标记，不提供一键删除，建议移除下载保留云端", _largeFilesPanel));
+        scrollStack.Children.Add(BuildSection("大文件 Top 30", "占用空间最大的文件（≥10 MB）；iCloud 云盘本地副本单独标记，不提供一键删除，可一键移出本地副本保留云端", _largeFilesPanel));
         scrollStack.Children.Add(BuildSection("可清理目标", "带风险标记的常见缓存与残留；清理即移入废纸篓（大小随扫描结果缓存）", _targetsPanel));
         scrollStack.Children.Add(BuildSection("目录占用 Top 20", "整机递归统计的最大目录", _largeDirsPanel));
         scrollStack.Children.Add(BuildSection("AI 清理建议", "生成清理建议，并勾选项目一键清理（先移入废纸篓）；支持 Copilot 模型或内置规则", BuildAiBody()));
@@ -340,7 +343,11 @@ public sealed class StorageManagerWindow : Window
         clearAll.Click += (_, _) => SelectCandidates(safeOnly: false);
         _aiCleanButton = PillButton("一键清理所选", TintColor(AccentColor, 26), AccentColor);
         _aiCleanButton.Click += async (_, _) => await ExecuteSelectedCleanupAsync();
-        foreach (var button in new[] { _aiButton, selectSafe, clearAll, _aiCleanButton })
+        _evictButton = PillButton("一键移出 iCloud 本地副本", TintColor(AccentColor, 26), AccentColor);
+        _evictButton.IsEnabled = false;
+        _evictButton.Click += async (_, _) => await EvictCloudCopiesAsync();
+        ToolTip.SetTip(_evictButton, "把已下载到本机的 iCloud 云盘文件移出本地、只保留云端副本：不删除云端文件，需要时会自动重新下载");
+        foreach (var button in new[] { _aiButton, selectSafe, clearAll, _aiCleanButton, _evictButton })
         {
             button.Margin = new Thickness(0, 0, 8, 6);
             actions.Children.Add(button);
@@ -592,6 +599,7 @@ public sealed class StorageManagerWindow : Window
     {
         _result = null;
         _scanButton.Content = "开始扫描";
+        if (_evictButton != null) _evictButton.IsEnabled = false;
         _statusText.Text = "尚未扫描 · 点击右上角「开始扫描」查看整机空间分布（完整扫描约 1 分钟，只读不改动任何文件）。本次打开不会自动扫描。";
         _visualPanel.Children.Clear();
         _visualPanel.Children.Add(new TextBlock { Text = "扫描后在此显示文件类型占比条与目录占用树图。", FontSize = 12, Foreground = Brush(Text3Color), TextWrapping = TextWrapping.Wrap });
@@ -607,6 +615,7 @@ public sealed class StorageManagerWindow : Window
     {
         _result = result;
         _scanButton.Content = "重新扫描";
+        UpdateEvictButtons();
         RenderVisualization(result);
         FillTargets(result);
         FillLargeFiles(result.TopFiles);
@@ -776,7 +785,7 @@ public sealed class StorageManagerWindow : Window
             if (result.CloudFiles > 0)
                 cloudStack.Children.Add(new TextBlock
                 {
-                    Text = $"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个 · {FormatBytes(result.CloudBytes)} —— 占用本地空间；如需腾空间，建议在访达对其选择「移除下载」保留云端，不建议直接删除（会同步到其他设备）",
+                    Text = $"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个 · {FormatBytes(result.CloudBytes)} —— 占用本地空间；不要直接删除（会同步到其他设备），可点下方按钮一键移出本地副本、只保留云端",
                     FontSize = 12,
                     Foreground = Brush(TextColor),
                     TextWrapping = TextWrapping.Wrap
@@ -789,6 +798,15 @@ public sealed class StorageManagerWindow : Window
                     Foreground = Brush(Text2Color),
                     TextWrapping = TextWrapping.Wrap
                 });
+            if (result.CloudFiles > 0)
+            {
+                var evictButton = PillButton(_evicting ? "正在移出本地副本…" : "一键移出本地副本（保留云端）", SurfaceColor, AccentColor);
+                evictButton.HorizontalAlignment = HorizontalAlignment.Left;
+                evictButton.Margin = new Thickness(0, 6, 0, 0);
+                evictButton.IsEnabled = !_evicting;
+                evictButton.Click += async (_, _) => await EvictCloudCopiesAsync();
+                cloudStack.Children.Add(evictButton);
+            }
             _visualPanel.Children.Add(new Border
             {
                 Background = Tint(AccentColor, 14),
@@ -1263,7 +1281,7 @@ public sealed class StorageManagerWindow : Window
             if (cloud)
             {
                 var cloudBadge = Badge("保留云端", AccentColor);
-                ToolTip.SetTip(cloudBadge, "可在访达对其选择「移除下载」保留云端，不建议直接删除（会同步到其他设备）");
+                ToolTip.SetTip(cloudBadge, "可点「一键移出 iCloud 本地副本」或访达「移除下载」保留云端，不建议直接删除（会同步到其他设备）");
                 actions.Children.Add(cloudBadge);
             }
             else
@@ -1594,7 +1612,7 @@ public sealed class StorageManagerWindow : Window
         var sb = new StringBuilder();
         sb.AppendLine($"扫描范围：整机 /（跳过 /System、/Volumes、/dev 等系统只读卷）；扫描时间 {result.ScannedAt.LocalDateTime:yyyy-MM-dd HH:mm}。");
         sb.AppendLine($"共 {result.FileCount:N0} 个文件，合计 {FormatBytes(result.TotalBytes)}，无权限跳过 {result.Skipped} 处。");
-        sb.AppendLine($"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个，{FormatBytes(result.CloudBytes)}（占用本地空间；不要建议直接删除，如需释放可建议在访达用「移除下载」保留云端）。纯云端占位（未下载本地）：{result.CloudPlaceholderFiles:N0} 个，{FormatBytes(result.CloudPlaceholderBytes)}（几乎不占本地空间，无需清理）。");
+        sb.AppendLine($"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个，{FormatBytes(result.CloudBytes)}（占用本地空间；不要建议直接删除，如需释放可建议使用应用内「一键移出 iCloud 本地副本」或访达「移除下载」保留云端）。纯云端占位（未下载本地）：{result.CloudPlaceholderFiles:N0} 个，{FormatBytes(result.CloudPlaceholderBytes)}（几乎不占本地空间，无需清理）。");
         sb.AppendLine($"文件类型分布：{string.Join("、", result.Categories.OrderByDescending(p => p.Value).Where(p => p.Value > 0).Select(p => $"{p.Key} {FormatBytes(p.Value)}"))}。");
         sb.AppendLine("可清理目标（名称 | 大小 | 风险 | 说明）：");
         foreach (var target in CleanTargets)
@@ -1648,7 +1666,7 @@ public sealed class StorageManagerWindow : Window
         {
             lines.Add($"{step++}. iCloud 云盘说明：");
             if (result.CloudFiles > 0)
-                lines.Add($"   • 云盘本地副本 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}）占用本地空间；直接删除会同步到其他设备，不建议。如需腾空间，可在访达对其「移除下载」保留云端。");
+                lines.Add($"   • 云盘本地副本 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}）占用本地空间；直接删除会同步到其他设备，不建议。如需腾空间，可点「一键移出 iCloud 本地副本」批量移出（或访达「移除下载」），只保留云端。");
             if (result.CloudPlaceholderFiles > 0)
                 lines.Add($"   • 纯云端占位 {result.CloudPlaceholderFiles:N0} 个（{FormatBytes(result.CloudPlaceholderBytes)}）尚未下载本地，几乎不占空间，无需清理。");
         }
@@ -1686,7 +1704,7 @@ public sealed class StorageManagerWindow : Window
         var url = endpoint.ToString().TrimEnd('/') + "/chat/completions";
         const string system = "你是谨慎的 macOS 磁盘空间清理顾问。只根据用户提供的本机扫描摘要给中文建议，绝不声称已执行任何操作。要求："
             + "1) 先列可放心清理的缓存（可重建），再列需确认项；2) 每项写明预估可释放空间与一句理由；"
-            + "3) 不要建议删除系统文件、应用程序本体、个人文档原件、照片原件；iCloud 云盘本地副本不要建议直接删除（可建议在访达「移除下载」保留云端）；纯云端占位几乎不占空间无需清理；"
+            + "3) 不要建议删除系统文件、应用程序本体、个人文档原件、照片原件；iCloud 云盘本地副本不要建议直接删除（可建议使用应用内「一键移出 iCloud 本地副本」或访达「移除下载」保留云端）；纯云端占位几乎不占空间无需清理；"
             + "4) 微信/WPS 等重要资料提示先用 U 盘备份功能备份再清理；5) 最多 6 条，最后给一句预计可释放范围；"
             + "6) 用简洁纯文本分条（1. 2. 或 • 开头），不要 Markdown 标记（不要星号、反引号、井号），不要表情符号。";
         var payload = "{\"model\":" + EscapeJson(model) + ",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":"
@@ -2346,6 +2364,266 @@ public sealed class StorageManagerWindow : Window
         catch
         {
             return -1;
+        }
+    }
+
+    // ── iCloud 本地副本移出（保留云端） ──────────────────────
+
+    private const long MinEvictBytes = 1024L * 1024;
+
+    private void UpdateEvictButtons()
+    {
+        if (_evictButton == null) return;
+        var count = _result?.CloudFiles ?? 0;
+        var bytes = _result?.CloudBytes ?? 0;
+        _evictButton.IsEnabled = !_evicting && count > 0;
+        _evictButton.Content = _evicting
+            ? "正在移出本地副本…"
+            : count > 0 ? $"一键移出 iCloud 本地副本（{count:N0} 个 · {FormatBytes(bytes)}）" : "一键移出 iCloud 本地副本";
+    }
+
+    private List<string> CloudEvictRoots()
+    {
+        var roots = new List<string>();
+        var mobile = Path.Combine(_home, "Library", "Mobile Documents");
+        if (Directory.Exists(mobile)) roots.Add(mobile);
+        var cloudStorage = Path.Combine(_home, "Library", "CloudStorage");
+        if (Directory.Exists(cloudStorage))
+        {
+            try
+            {
+                foreach (var dir in Directory.EnumerateDirectories(cloudStorage))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (name.StartsWith("iCloudDrive-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("iCloud云盘-", StringComparison.OrdinalIgnoreCase))
+                        roots.Add(dir);
+                }
+            }
+            catch { }
+        }
+        return roots;
+    }
+
+    private List<string> ThirdPartyCloudRoots()
+    {
+        var roots = new List<string>();
+        var cloudStorage = Path.Combine(_home, "Library", "CloudStorage");
+        if (!Directory.Exists(cloudStorage)) return roots;
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(cloudStorage))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith("iCloudDrive-", StringComparison.OrdinalIgnoreCase) || name.StartsWith("iCloud云盘-", StringComparison.OrdinalIgnoreCase)) continue;
+                roots.Add(dir);
+            }
+        }
+        catch { }
+        return roots;
+    }
+
+    private static (List<(string Path, long Size)> Files, long Bytes, int Placeholders) CollectLocalCloudFiles(IEnumerable<string> roots, long minBytes)
+    {
+        var files = new List<(string Path, long Size)>();
+        long bytes = 0;
+        var placeholders = 0;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var options = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            RecurseSubdirectories = false,
+            ReturnSpecialDirectories = false
+        };
+        var stack = new Stack<DirectoryInfo>();
+        foreach (var root in roots)
+        {
+            try { if (Directory.Exists(root)) stack.Push(new DirectoryInfo(root)); } catch { }
+        }
+        while (stack.Count > 0)
+        {
+            var dir = stack.Pop();
+            IEnumerable<FileSystemInfo> entries;
+            try { entries = dir.EnumerateFileSystemInfos("*", options); }
+            catch { continue; }
+            try
+            {
+                foreach (var entry in entries)
+                {
+                    if (entry is DirectoryInfo sub)
+                    {
+                        stack.Push(sub);
+                        continue;
+                    }
+                    if (entry is not FileInfo file) continue;
+                    long length = 0;
+                    try { length = file.Length; } catch { continue; }
+                    if (file.Name.EndsWith(".icloud", StringComparison.OrdinalIgnoreCase))
+                    {
+                        placeholders++;
+                        continue;
+                    }
+                    if (length < minBytes) continue;
+                    if (!seen.Add(file.FullName)) continue;
+                    files.Add((file.FullName, length));
+                    bytes += length;
+                }
+            }
+            catch { }
+        }
+        return (files, bytes, placeholders);
+    }
+
+    private async Task EvictCloudCopiesAsync()
+    {
+        if (_evicting) return;
+        if (!OperatingSystem.IsMacOS())
+        {
+            _statusText.Text = "一键移出本地副本目前仅支持 macOS。";
+            return;
+        }
+        var roots = CloudEvictRoots();
+        if (roots.Count == 0)
+        {
+            _statusText.Text = "未找到 iCloud 云盘目录（~/Library/Mobile Documents），无法移出本地副本。";
+            return;
+        }
+        _evicting = true;
+        UpdateEvictButtons();
+        try
+        {
+            _aiSummaryText.Text = "正在统计 iCloud 云盘已下载到本机的文件…";
+            _statusText.Text = "正在统计 iCloud 本地副本…";
+            var collected = await Task.Run(() =>
+            {
+                var icloud = CollectLocalCloudFiles(roots, MinEvictBytes);
+                var third = CollectLocalCloudFiles(ThirdPartyCloudRoots(), MinEvictBytes);
+                return (Files: icloud.Files, Bytes: icloud.Bytes, ThirdCount: third.Files.Count, ThirdBytes: third.Bytes);
+            });
+            var files = collected.Files;
+            if (files.Count == 0)
+            {
+                _aiSummaryText.Text = "iCloud 云盘中没有 ≥ 1 MB 的本地副本可移出（纯云端占位无需处理）。";
+                _statusText.Text = "没有可移出的 iCloud 本地副本。";
+                return;
+            }
+            var message = $"将把 {files.Count:N0} 个已下载到本机的 iCloud 云盘文件（共 {FormatBytes(collected.Bytes)}）移出本地，只保留云端副本：\n\n"
+                + "• 不会删除云端文件，也不会影响其他设备；\n"
+                + "• 移出后文件仍显示在访达中，首次打开时会自动重新下载；\n"
+                + "• 仅移出 ≥ 1 MB 的本地副本，更小的文件保留本地；\n"
+                + "• 尚未上传到 iCloud 的文件会自动跳过，不会丢失数据。"
+                + (collected.ThirdCount > 0 ? $"\n\n另有第三方云盘本地文件 {collected.ThirdCount:N0} 个（{FormatBytes(collected.ThirdBytes)}），不支持程序化移出，需在访达中右键对应云盘选择「释放空间 / 移除本地副本」。" : "")
+                + "\n\n是否继续？";
+            if (!await ConfirmAsync("一键移出 iCloud 本地副本", message)) return;
+
+            int ok = 0, fail = 0;
+            long freed = 0;
+            var errors = new Dictionary<string, int>(StringComparer.Ordinal);
+            var done = 0;
+            await Task.Run(() =>
+            {
+                foreach (var (path, size) in files)
+                {
+                    if (ICloudEvictor.TryEvict(path, out var error))
+                    {
+                        ok++;
+                        freed += size;
+                    }
+                    else
+                    {
+                        fail++;
+                        var key = string.IsNullOrWhiteSpace(error) ? "未知原因" : error;
+                        errors[key] = errors.TryGetValue(key, out var n) ? n + 1 : 1;
+                    }
+                    done++;
+                    if (done % 200 == 0)
+                    {
+                        var snapshot = (done, ok, freed, total: files.Count);
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            _statusText.Text = $"正在移出 iCloud 本地副本… 已处理 {snapshot.done:N0}/{snapshot.total:N0}（已移出 {snapshot.ok:N0} 个 · 约 {FormatBytes(snapshot.freed)}）";
+                        });
+                    }
+                }
+            });
+            if (_result != null)
+            {
+                _result.CloudFiles = Math.Max(0, _result.CloudFiles - ok);
+                _result.CloudBytes = Math.Max(0, _result.CloudBytes - freed);
+                SaveCache(_result);
+                RenderVisualization(_result);
+            }
+            var topError = errors.OrderByDescending(pair => pair.Value).Select(pair => pair.Key).FirstOrDefault();
+            var detail = fail > 0 ? $"；{fail:N0} 个未移出（{Truncate(topError ?? "未知原因", 60)}）" : "";
+            _statusText.Text = $"已移出 {ok:N0} 个 iCloud 本地副本，约释放 {FormatBytes(freed)}{detail}。建议重新扫描刷新整机数据。";
+            UpdateAiCleanSummary();
+            _aiSummaryText.Text = fail > 0
+                ? $"一键移出完成：已移出 {ok:N0} 个本地副本（约 {FormatBytes(freed)}），{fail:N0} 个未能移出（多为尚未上传完成或已不在本地，云端数据不受影响）。重新扫描可刷新占用数字。"
+                : $"一键移出完成：已移出 {ok:N0} 个本地副本（约 {FormatBytes(freed)}），云端文件均未删除。重新扫描可刷新占用数字。";
+        }
+        finally
+        {
+            _evicting = false;
+            UpdateEvictButtons();
+        }
+    }
+
+    /// <summary>通过 Objective-C 运行时调用 NSFileManager 的 evictUbiquitousItemAtURL:error:，把 iCloud 文件移出本地、保留云端副本。</summary>
+    private static class ICloudEvictor
+    {
+        private const string ObjCLibrary = "/usr/lib/libobjc.A.dylib";
+
+        [DllImport(ObjCLibrary, EntryPoint = "objc_getClass")] private static extern IntPtr ObjcGetClass([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        [DllImport(ObjCLibrary, EntryPoint = "sel_registerName")] private static extern IntPtr SelRegisterName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        [DllImport(ObjCLibrary, EntryPoint = "objc_autoreleasePoolPush")] private static extern IntPtr AutoreleasePoolPush();
+        [DllImport(ObjCLibrary, EntryPoint = "objc_autoreleasePoolPop")] private static extern void AutoreleasePoolPop(IntPtr pool);
+        [DllImport(ObjCLibrary, EntryPoint = "objc_msgSend")] private static extern IntPtr MsgSend(IntPtr receiver, IntPtr selector);
+        [DllImport(ObjCLibrary, EntryPoint = "objc_msgSend")] private static extern IntPtr MsgSendPtr(IntPtr receiver, IntPtr selector, IntPtr arg);
+        [DllImport(ObjCLibrary, EntryPoint = "objc_msgSend")] private static extern IntPtr MsgSendCStr(IntPtr receiver, IntPtr selector, [MarshalAs(UnmanagedType.LPUTF8Str)] string arg);
+        [DllImport(ObjCLibrary, EntryPoint = "objc_msgSend")] [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool MsgSendBool(IntPtr receiver, IntPtr selector, IntPtr arg1, ref IntPtr arg2);
+
+        private static readonly IntPtr NSStringClass = ObjcGetClass("NSString");
+        private static readonly IntPtr NSURLClass = ObjcGetClass("NSURL");
+        private static readonly IntPtr FileManager = MsgSend(ObjcGetClass("NSFileManager"), SelRegisterName("defaultManager"));
+        private static readonly IntPtr SelStringWithUTF8 = SelRegisterName("stringWithUTF8String:");
+        private static readonly IntPtr SelFileURLWithPath = SelRegisterName("fileURLWithPath:");
+        private static readonly IntPtr SelEvict = SelRegisterName("evictUbiquitousItemAtURL:error:");
+        private static readonly IntPtr SelLocalizedDescription = SelRegisterName("localizedDescription");
+        private static readonly IntPtr SelUTF8String = SelRegisterName("UTF8String");
+
+        public static bool TryEvict(string path, out string error)
+        {
+            error = string.Empty;
+            var pool = AutoreleasePoolPush();
+            try
+            {
+                var nsPath = MsgSendCStr(NSStringClass, SelStringWithUTF8, path);
+                if (nsPath == IntPtr.Zero) { error = "无法创建路径对象"; return false; }
+                var url = MsgSendPtr(NSURLClass, SelFileURLWithPath, nsPath);
+                if (url == IntPtr.Zero) { error = "无法创建文件 URL"; return false; }
+                IntPtr err = IntPtr.Zero;
+                if (MsgSendBool(FileManager, SelEvict, url, ref err)) return true;
+                if (err != IntPtr.Zero)
+                {
+                    var desc = MsgSend(err, SelLocalizedDescription);
+                    if (desc != IntPtr.Zero)
+                    {
+                        var utf8 = MsgSend(desc, SelUTF8String);
+                        if (utf8 != IntPtr.Zero) error = Marshal.PtrToStringUTF8(utf8) ?? string.Empty;
+                    }
+                }
+                return false;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            finally
+            {
+                AutoreleasePoolPop(pool);
+            }
         }
     }
 
