@@ -18,6 +18,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using MacExplorer.Copilot;
 using Microsoft.Extensions.DependencyInjection;
@@ -29,7 +30,7 @@ namespace MacExplorer.Views;
 /// AI 清理建议 / 微信与 WPS 备份到 U 盘 / 回收站。
 /// 扫描由用户主动触发，结果落盘缓存，下次打开直接回显上次结果；清理只移入废纸篓；云端文件标记且不纳入清理建议。
 /// </summary>
-public sealed class StorageManagerWindow : Window
+public sealed partial class StorageManagerWindow : Window
 {
     private sealed record CleanTarget(string Name, string RelPath, bool Caution, string Explanation);
 
@@ -47,6 +48,16 @@ public sealed class StorageManagerWindow : Window
         new("Xcode 归档 (Archives)", "Library/Developer/Xcode/Archives", true, "历史构建归档，可能包含已发布版本，删前请确认"),
         new("npm 缓存", ".npm/_cacache", false, "npm 下载缓存，安装依赖时按需重新下载"),
         new("Gradle 缓存", ".gradle/caches", true, "Gradle 依赖缓存，重新构建时需要联网下载"),
+        new("pip 缓存", "Library/Caches/pip", false, "Python pip 下载缓存，安装依赖时按需重新下载"),
+        new("Homebrew 缓存", "Library/Caches/Homebrew", false, "Homebrew 下载的安装包缓存，可安全删除"),
+        new("pnpm 存储缓存", "Library/pnpm/store", true, "pnpm 内容寻址存储，删除后安装依赖需重新下载"),
+        new("Yarn 缓存", "Library/Caches/Yarn", false, "Yarn 包缓存，可安全删除"),
+        new("CocoaPods 缓存", "Library/Caches/CocoaPods", false, "CocoaPods 下载缓存，可安全删除"),
+        new("CoreSimulator 模拟器缓存", "Library/Developer/CoreSimulator/Caches", true, "iOS 模拟器运行时缓存，启动模拟器时会重新生成"),
+        new("iPhone / iPad 备份", "Library/Application Support/MobileSync/Backup", true, "本机 iPhone 备份，可能包含重要数据，删前请确认已另行备份"),
+        new("Safari 浏览器缓存", "Library/Caches/com.apple.Safari", false, "Safari 网页缓存，可安全删除"),
+        new("Chrome 浏览器缓存", "Library/Caches/Google/Chrome", true, "Chrome 网页缓存，删除后首次打开网页稍慢"),
+        new("Docker 桌面数据", "Library/Containers/com.docker.docker/Data", true, "Docker 容器与镜像数据，删除会丢失本地镜像/容器，慎用"),
     ];
 
     private static readonly Dictionary<string, string> CategoryColors = new()
@@ -72,9 +83,12 @@ public sealed class StorageManagerWindow : Window
     private readonly StackPanel _visualPanel = new() { Spacing = 10 };
     private readonly StackPanel _targetsPanel = new() { Spacing = 10 };
     private readonly StackPanel _largeFilesPanel = new() { Spacing = 8 };
+    private List<(string Path, long Size)> _largeFilesAll = [];
+    private int _largeFilesFilter;
+    private double _lastVisualWidth;
     private readonly StackPanel _largeDirsPanel = new() { Spacing = 8 };
     private readonly StackPanel _trashPanel = new() { Spacing = 8 };
-    private readonly TextBlock _aiText = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Opacity = 0.92, Text = "扫描后点击「生成 AI 清理建议」：已配置模型时由 Copilot 模型分析，未配置时使用内置规则建议；随后可在下方勾选项目一键清理。" };
+    private readonly TextBlock _aiText = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Opacity = 0.92, Text = "扫描后点击「生成 AI 清理建议」：已配置模型时由 Copilot 模型分析，未配置时使用内置规则建议；随后可在下方勾选项目一键清理。可先点「测试模型连接」确认配置，清理后可用「撤销上次清理」移回原位置。" };
     private Button _aiButton = null!;
     private Button _aiCleanButton = null!;
     private Button _evictButton = null!;
@@ -118,6 +132,8 @@ public sealed class StorageManagerWindow : Window
         MinWidth = 800;
         MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        ApplyThemePalette();
+        _visualPanel.SizeChanged += OnVisualPanelSizeChanged;
 
         Background = Brush(BgColor);
         var title = new TextBlock { Text = "存储空间", FontSize = 24, FontWeight = FontWeight.Bold, Foreground = Brush(TextColor) };
@@ -223,19 +239,57 @@ public sealed class StorageManagerWindow : Window
 
     // ── 视觉设计系统（现代卡片风格） ─────────────────────────────
 
-    private static readonly Color BgColor = Color.Parse("#F5F5F7");
-    private static readonly Color SurfaceColor = Color.Parse("#FFFFFF");
-    private static readonly Color AltColor = Color.Parse("#F3F4F6");
-    private static readonly Color BorderColor = Color.Parse("#E5E7EB");
-    private static readonly Color DividerColor = Color.Parse("#F0F1F3");
-    private static readonly Color TextColor = Color.Parse("#111827");
-    private static readonly Color Text2Color = Color.Parse("#6B7280");
-    private static readonly Color Text3Color = Color.Parse("#9CA3AF");
-    private static readonly Color AccentColor = Color.Parse("#2563EB");
-    private static readonly Color SuccessColor = Color.Parse("#16A34A");
-    private static readonly Color WarningColor = Color.Parse("#B45309");
-    private static readonly Color DangerColor = Color.Parse("#DC2626");
-    private static readonly Color HoverColor = Color.Parse("#F6F7F9");
+    private static Color BgColor = Color.Parse("#F5F5F7");
+    private static Color SurfaceColor = Color.Parse("#FFFFFF");
+    private static Color AltColor = Color.Parse("#F3F4F6");
+    private static Color BorderColor = Color.Parse("#E5E7EB");
+    private static Color DividerColor = Color.Parse("#F0F1F3");
+    private static Color TextColor = Color.Parse("#111827");
+    private static Color Text2Color = Color.Parse("#6B7280");
+    private static Color Text3Color = Color.Parse("#9CA3AF");
+    private static Color AccentColor = Color.Parse("#2563EB");
+    private static Color SuccessColor = Color.Parse("#16A34A");
+    private static Color WarningColor = Color.Parse("#B45309");
+    private static Color DangerColor = Color.Parse("#DC2626");
+    private static Color HoverColor = Color.Parse("#F6F7F9");
+
+    /// <summary>按系统亮/暗外观切换本窗口调色板（在构建界面之前调用）。</summary>
+    private static void ApplyThemePalette()
+    {
+        var dark = Application.Current?.ActualThemeVariant == ThemeVariant.Dark;
+        if (dark)
+        {
+            BgColor = Color.Parse("#1C1C1E");
+            SurfaceColor = Color.Parse("#2C2C2E");
+            AltColor = Color.Parse("#3A3A3C");
+            BorderColor = Color.Parse("#48484A");
+            DividerColor = Color.Parse("#3A3A3C");
+            TextColor = Color.Parse("#F5F5F7");
+            Text2Color = Color.Parse("#A1A1AA");
+            Text3Color = Color.Parse("#8E8E93");
+            AccentColor = Color.Parse("#60A5FA");
+            SuccessColor = Color.Parse("#4ADE80");
+            WarningColor = Color.Parse("#FBBF24");
+            DangerColor = Color.Parse("#F87171");
+            HoverColor = Color.Parse("#3A3A3C");
+        }
+        else
+        {
+            BgColor = Color.Parse("#F5F5F7");
+            SurfaceColor = Color.Parse("#FFFFFF");
+            AltColor = Color.Parse("#F3F4F6");
+            BorderColor = Color.Parse("#E5E7EB");
+            DividerColor = Color.Parse("#F0F1F3");
+            TextColor = Color.Parse("#111827");
+            Text2Color = Color.Parse("#6B7280");
+            Text3Color = Color.Parse("#9CA3AF");
+            AccentColor = Color.Parse("#2563EB");
+            SuccessColor = Color.Parse("#16A34A");
+            WarningColor = Color.Parse("#B45309");
+            DangerColor = Color.Parse("#DC2626");
+            HoverColor = Color.Parse("#F6F7F9");
+        }
+    }
 
     private static SolidColorBrush Brush(Color color) => new(color);
     private static SolidColorBrush Tint(Color color, byte alpha) => new(Color.FromArgb(alpha, color.R, color.G, color.B));
@@ -347,7 +401,13 @@ public sealed class StorageManagerWindow : Window
         _evictButton.IsEnabled = false;
         _evictButton.Click += async (_, _) => await EvictCloudCopiesAsync();
         ToolTip.SetTip(_evictButton, "把已下载到本机的 iCloud 云盘文件移出本地、只保留云端副本：不删除云端文件，需要时会自动重新下载");
-        foreach (var button in new[] { _aiButton, selectSafe, clearAll, _aiCleanButton, _evictButton })
+        var testAiButton = PillButton("测试模型连接", AltColor, TextColor);
+        testAiButton.Click += async (_, _) => await TestAiConnectionAsync();
+        ToolTip.SetTip(testAiButton, "用当前 Copilot 配置发一个最小请求，验证 API 地址、模型名与 Key 是否可用");
+        var undoButton = PillButton("撤销上次清理", AltColor, TextColor);
+        undoButton.Click += async (_, _) => await UndoLastCleanupAsync();
+        ToolTip.SetTip(undoButton, "把上一次清理移入废纸篓的项目移回原位置（记录在 ops.jsonl 操作账本）");
+        foreach (var button in new[] { _aiButton, testAiButton, selectSafe, clearAll, _aiCleanButton, _evictButton, undoButton })
         {
             button.Margin = new Thickness(0, 0, 8, 6);
             actions.Children.Add(button);
@@ -424,6 +484,9 @@ public sealed class StorageManagerWindow : Window
             if (!string.IsNullOrEmpty(_lastBackupRoot)) Reveal(_lastBackupRoot);
         };
         actionRow.Children.Add(_backupButton);
+        var verifyButton = PillButton("校验备份", AltColor, TextColor);
+        verifyButton.Click += async (_, _) => await VerifyBackupAsync();
+        actionRow.Children.Add(verifyButton);
         actionRow.Children.Add(_backupRevealButton);
         panel.Children.Add(actionRow);
         panel.Children.Add(_backupPlanText);
@@ -616,6 +679,7 @@ public sealed class StorageManagerWindow : Window
         _result = result;
         _scanButton.Content = "重新扫描";
         UpdateEvictButtons();
+        if (!fromCache) RecordScanSnapshot(result);
         RenderVisualization(result);
         FillTargets(result);
         FillLargeFiles(result.TopFiles);
@@ -821,13 +885,16 @@ public sealed class StorageManagerWindow : Window
         var dirs = result.TopDirs.OrderByDescending(item => item.Size).Take(16).ToList();
         if (dirs.Count > 0 && dirs.Sum(item => item.Size) > 0)
         {
-            const double width = 900, height = 240;
+            var boundsWidth = _visualPanel.Bounds.Width;
+            var width = boundsWidth >= 360 ? Math.Min(boundsWidth - 8, 1400) : 900;
+            const double height = 240;
+            if (boundsWidth > 0) _lastVisualWidth = boundsWidth;
             var rects = Squarify(dirs.Select(item => (double)item.Size).ToList(), width, height);
             var canvas = new Canvas
             {
                 Width = width,
                 Height = height,
-                Background = Brush(Color.Parse("#F6F7F9")),
+                Background = Brush(AltColor),
                 ClipToBounds = true
             };
             for (var i = 0; i < Math.Min(rects.Count, dirs.Count); i++)
@@ -881,6 +948,21 @@ public sealed class StorageManagerWindow : Window
                 Child = canvas
             });
         }
+
+        var insightCards = BuildInsightCards(result);
+        if (insightCards != null) _visualPanel.Children.Add(insightCards);
+    }
+
+    private void OnVisualPanelSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (_result == null) return;
+        var width = e.NewSize.Width;
+        if (width <= 0 || Math.Abs(width - _lastVisualWidth) < 48) return;
+        _lastVisualWidth = width;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_result != null) RenderVisualization(_result);
+        });
     }
 
     private static List<Rect> Squarify(List<double> values, double width, double height)
@@ -959,7 +1041,8 @@ public sealed class StorageManagerWindow : Window
     {
         _targetsPanel.Spacing = 0;
         _targetsPanel.Children.Clear();
-        foreach (var target in CleanTargets)
+        foreach (var target in CleanTargets.OrderByDescending(item =>
+                     result != null && result.TargetSizes.TryGetValue(item.Name, out var knownSize) ? knownSize : long.MinValue))
         {
             var full = Path.Combine(_home, target.RelPath);
             long? cachedSize = result != null && result.TargetSizes.TryGetValue(target.Name, out var value) ? value : null;
@@ -1022,17 +1105,18 @@ public sealed class StorageManagerWindow : Window
         try
         {
             int moved = 0, failed = 0;
+            var batch = Guid.NewGuid().ToString("N");
             if (Directory.Exists(full))
             {
                 foreach (var entry in Directory.EnumerateFileSystemEntries(full).ToArray())
                 {
-                    if (MoveToTrash(entry)) moved++;
+                    if (TryMoveToTrashRecorded(entry, batch, out _)) moved++;
                     else failed++;
                 }
             }
             else if (File.Exists(full))
             {
-                if (MoveToTrash(full)) moved++;
+                if (TryMoveToTrashRecorded(full, batch, out _)) moved++;
                 else failed++;
             }
             sizeText.Text = "已清理";
@@ -1242,6 +1326,7 @@ public sealed class StorageManagerWindow : Window
 
     private void FillLargeFiles(List<(string Path, long Size)> files)
     {
+        _largeFilesAll = files;
         _largeFilesPanel.Spacing = 0;
         _largeFilesPanel.Children.Clear();
         if (files.Count == 0)
@@ -1249,7 +1334,20 @@ public sealed class StorageManagerWindow : Window
             _largeFilesPanel.Children.Add(new TextBlock { Text = "没有发现 10 MB 以上的文件", FontSize = 12, Foreground = Brush(Text3Color), Margin = new Thickness(10, 6) });
             return;
         }
-        foreach (var item in files)
+        _largeFilesPanel.Children.Add(BuildLargeFilesFilterBar(files.Count));
+        var shown = files.Where(MatchesLargeFilesFilter).ToList();
+        if (shown.Count == 0)
+        {
+            _largeFilesPanel.Children.Add(new TextBlock
+            {
+                Text = _largeFilesFilter switch { 1 => "没有 ≥ 1 GB 的文件", 2 => "没有 90 天未打开的大文件", _ => "没有符合条件的文件" },
+                FontSize = 12,
+                Foreground = Brush(Text3Color),
+                Margin = new Thickness(10, 6)
+            });
+            return;
+        }
+        foreach (var item in shown)
         {
             var path = item.Path;
             var name = Path.GetFileName(path);
@@ -1304,6 +1402,53 @@ public sealed class StorageManagerWindow : Window
         }
     }
 
+    private Control BuildLargeFilesFilterBar(int totalCount)
+    {
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(0, 2, 0, 6) };
+        string[] options = ["全部", "≥ 1 GB", "90 天未打开"];
+        for (var i = 0; i < options.Length; i++)
+        {
+            var index = i;
+            var active = _largeFilesFilter == index;
+            var button = PillButton(options[i], active ? AccentColor : AltColor, active ? Colors.White : TextColor, 11.5);
+            button.Click += (_, _) =>
+            {
+                _largeFilesFilter = index;
+                FillLargeFiles(_largeFilesAll);
+            };
+            bar.Children.Add(button);
+        }
+        bar.Children.Add(new TextBlock
+        {
+            Text = $"共 {totalCount} 个 ≥10 MB 的文件",
+            FontSize = 11.5,
+            Foreground = Brush(Text3Color),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 0, 0)
+        });
+        return bar;
+    }
+
+    private bool MatchesLargeFilesFilter((string Path, long Size) item)
+    {
+        return _largeFilesFilter switch
+        {
+            1 => item.Size >= 1024L * 1024 * 1024,
+            2 => IsStaleFile(item.Path),
+            _ => true
+        };
+    }
+
+    private static bool IsStaleFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            return DateTime.Now - File.GetLastAccessTime(path) > TimeSpan.FromDays(90);
+        }
+        catch { return false; }
+    }
+
     private void FillLargeDirs(List<(string Path, long Size)> dirs)
     {
         _largeDirsPanel.Spacing = 0;
@@ -1344,7 +1489,7 @@ public sealed class StorageManagerWindow : Window
     {
         if (!await ConfirmAsync("移到废纸篓", $"将「{ShortPath(path)}」移入废纸篓？"))
             return;
-        if (MoveToTrash(path))
+        if (TryMoveToTrashRecorded(path, Guid.NewGuid().ToString("N"), out _))
         {
             row.IsVisible = false;
             _statusText.Text = $"已移入废纸篓：{ShortPath(path)}";
@@ -1422,7 +1567,7 @@ public sealed class StorageManagerWindow : Window
         _candidates.Add(candidate);
         _aiCandidatesPanel.Children.Add(new Border
         {
-            Background = Brush(Color.Parse("#FAFAFB")),
+            Background = Brush(AltColor),
             BorderBrush = Brush(DividerColor),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
@@ -1473,6 +1618,7 @@ public sealed class StorageManagerWindow : Window
         long freed = 0;
         var failures = new List<string>();
         var removedFiles = new HashSet<string>(StringComparer.Ordinal);
+        var cleanupBatch = Guid.NewGuid().ToString("N");
         try
         {
             foreach (var candidate in chosen)
@@ -1487,13 +1633,13 @@ public sealed class StorageManagerWindow : Window
                         {
                             foreach (var entry in Directory.EnumerateFileSystemEntries(full).ToArray())
                             {
-                                if (MoveToTrash(entry)) moved++;
+                                if (TryMoveToTrashRecorded(entry, cleanupBatch, out _)) moved++;
                                 else bad++;
                             }
                         }
                         else if (File.Exists(full))
                         {
-                            if (MoveToTrash(full)) moved++;
+                            if (TryMoveToTrashRecorded(full, cleanupBatch, out _)) moved++;
                             else bad++;
                         }
                     }
@@ -1517,7 +1663,7 @@ public sealed class StorageManagerWindow : Window
                 }
                 else
                 {
-                    if (MoveToTrash(candidate.Path))
+                    if (TryMoveToTrashRecorded(candidate.Path, cleanupBatch, out _))
                     {
                         ok++;
                         freed += candidate.Size;
@@ -1582,7 +1728,7 @@ public sealed class StorageManagerWindow : Window
             }
             catch (Exception ex)
             {
-                _aiText.Text = $"模型建议请求失败：{ex.Message}\n\n已改用内置规则建议：\n\n{BuildRuleAdvice(_result)}";
+                _aiText.Text = $"模型建议请求失败：{ex.Message}\n（模型 {model} · 地址 {endpoint}；可点「测试模型连接」定位配置问题）\n\n已改用内置规则建议：\n\n{BuildRuleAdvice(_result)}";
             }
         }
         finally
