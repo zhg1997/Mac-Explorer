@@ -81,6 +81,7 @@ public sealed class StorageManagerWindow : Window
     private readonly List<CleanCandidate> _candidates = [];
     private bool _cleaning;
     private Button _scanButton = null!;
+    private readonly ProgressBar _scanProgress = new() { IsIndeterminate = true, IsVisible = false, Height = 3, MinHeight = 3 };
     private readonly StackPanel _backupSourcesPanel = new() { Spacing = 8 };
     private readonly ComboBox _backupVolumeBox = new() { MinWidth = 320, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock _backupDestText = new() { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
@@ -115,24 +116,30 @@ public sealed class StorageManagerWindow : Window
         MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        var title = new TextBlock { Text = "存储空间", FontSize = 24, FontWeight = FontWeight.SemiBold };
+        Background = Brush(BgColor);
+        var title = new TextBlock { Text = "存储空间", FontSize = 24, FontWeight = FontWeight.Bold, Foreground = Brush(TextColor) };
         var subtitle = new TextBlock
         {
             Text = "整机磁盘占用 · 空间可视化 · 可清理缓存 · 大文件与目录 Top · AI 建议 · 备份微信/WPS 到 U 盘 · 回收站",
-            FontSize = 12,
-            Opacity = 0.65,
-            Margin = new Thickness(0, 4, 0, 0),
+            FontSize = 12.5,
+            Foreground = Brush(Text2Color),
+            Margin = new Thickness(0, 3, 0, 0),
             TextWrapping = TextWrapping.Wrap
         };
-        var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        var titleStack = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center };
         titleStack.Children.Add(title);
         titleStack.Children.Add(subtitle);
 
-        _scanButton = new Button { Content = "开始扫描", VerticalAlignment = VerticalAlignment.Center };
+        _scanButton = PillButton("开始扫描", AccentColor, Colors.White, 12.5);
+        _scanButton.Height = 32;
+        _scanButton.Padding = new Thickness(16, 0, 16, 0);
+        _scanButton.FontWeight = FontWeight.Medium;
         _scanButton.Click += async (_, _) => await ToggleScanAsync();
-        var closeButton = new Button { Content = "关闭", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        var closeButton = PillButton("关闭", AltColor, Text2Color, 12.5);
+        closeButton.Height = 32;
+        closeButton.Padding = new Thickness(14, 0, 14, 0);
         closeButton.Click += (_, _) => Close();
-        var headerButtons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var headerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         headerButtons.Children.Add(_scanButton);
         headerButtons.Children.Add(closeButton);
 
@@ -141,11 +148,27 @@ public sealed class StorageManagerWindow : Window
         Grid.SetColumn(headerButtons, 1);
         header.Children.Add(headerButtons);
 
-        var scrollStack = new StackPanel { Spacing = 20 };
+        _statusText.Foreground = Brush(Text2Color);
+        _statusText.FontSize = 12;
+        _statusText.Opacity = 1;
+        _statusText.Margin = new Thickness(0);
+        var statusBar = new Border
+        {
+            Background = Brush(SurfaceColor),
+            BorderBrush = Brush(BorderColor),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12, 8),
+            Child = _statusText
+        };
+        _scanProgress.Foreground = Brush(AccentColor);
+        _scanProgress.Background = Brush(BorderColor);
+
+        var scrollStack = new StackPanel { Spacing = 14 };
         scrollStack.Children.Add(BuildSection("磁盘概览", "所有已挂载卷的容量与可用空间（实时读取）", _volumesPanel));
-        scrollStack.Children.Add(BuildSection("存储空间可视化", "文件类型占比 + 目录占用树图（面积 = 占用大小，点击色块在访达中显示）", _visualPanel));
-        scrollStack.Children.Add(BuildSection("可清理目标", "带风险标记的常见缓存与残留；清理即移入废纸篓（大小随扫描结果缓存）", _targetsPanel));
+        scrollStack.Children.Add(BuildSection("存储空间可视化", "文件类型占比与目录占用树图（面积 = 占用大小，点击色块在访达中显示）", _visualPanel));
         scrollStack.Children.Add(BuildSection("大文件 Top 30", "占用空间最大的文件（≥10 MB）；iCloud 云盘本地副本单独标记，不提供一键删除，建议移除下载保留云端", _largeFilesPanel));
+        scrollStack.Children.Add(BuildSection("可清理目标", "带风险标记的常见缓存与残留；清理即移入废纸篓（大小随扫描结果缓存）", _targetsPanel));
         scrollStack.Children.Add(BuildSection("目录占用 Top 20", "整机递归统计的最大目录", _largeDirsPanel));
         scrollStack.Children.Add(BuildSection("AI 清理建议", "生成清理建议，并勾选项目一键清理（先移入废纸篓）；支持 Copilot 模型或内置规则", BuildAiBody()));
         scrollStack.Children.Add(BuildSection("备份微信 / WPS 到 U 盘", "增量备份微信附件与 WPS 备份/云缓存到外置卷（只读源文件，不删不改）", BuildBackupBody()));
@@ -156,19 +179,21 @@ public sealed class StorageManagerWindow : Window
             Content = scrollStack,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Padding = new Thickness(0, 4, 10, 16)
+            Padding = new Thickness(0, 0, 8, 20)
         };
 
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,Auto,*"),
-            Margin = new Thickness(22, 18, 22, 0),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*"),
+            Margin = new Thickness(24, 18, 24, 0),
             RowSpacing = 12
         };
         root.Children.Add(header);
-        Grid.SetRow(_statusText, 1);
-        root.Children.Add(_statusText);
-        Grid.SetRow(scroll, 2);
+        Grid.SetRow(statusBar, 1);
+        root.Children.Add(statusBar);
+        Grid.SetRow(_scanProgress, 2);
+        root.Children.Add(_scanProgress);
+        Grid.SetRow(scroll, 3);
         root.Children.Add(scroll);
         Content = root;
 
@@ -192,6 +217,93 @@ public sealed class StorageManagerWindow : Window
             _backupCts = null;
         };
     }
+
+    // ── 视觉设计系统（现代卡片风格） ─────────────────────────────
+
+    private static readonly Color BgColor = Color.Parse("#F5F5F7");
+    private static readonly Color SurfaceColor = Color.Parse("#FFFFFF");
+    private static readonly Color AltColor = Color.Parse("#F3F4F6");
+    private static readonly Color BorderColor = Color.Parse("#E5E7EB");
+    private static readonly Color DividerColor = Color.Parse("#F0F1F3");
+    private static readonly Color TextColor = Color.Parse("#111827");
+    private static readonly Color Text2Color = Color.Parse("#6B7280");
+    private static readonly Color Text3Color = Color.Parse("#9CA3AF");
+    private static readonly Color AccentColor = Color.Parse("#2563EB");
+    private static readonly Color SuccessColor = Color.Parse("#16A34A");
+    private static readonly Color WarningColor = Color.Parse("#B45309");
+    private static readonly Color DangerColor = Color.Parse("#DC2626");
+    private static readonly Color HoverColor = Color.Parse("#F6F7F9");
+
+    private static SolidColorBrush Brush(Color color) => new(color);
+    private static SolidColorBrush Tint(Color color, byte alpha) => new(Color.FromArgb(alpha, color.R, color.G, color.B));
+
+    private static Button PillButton(string text, Color? background = null, Color? foreground = null, double fontSize = 12)
+    {
+        return new Button
+        {
+            Content = text,
+            FontSize = fontSize,
+            Height = 28,
+            MinHeight = 0,
+            Padding = new Thickness(11, 0, 11, 0),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(0),
+            Background = Brush(background ?? AltColor),
+            Foreground = Brush(foreground ?? TextColor),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+    }
+
+    private static Border Badge(string text, Color fg, Color? bg = null, double fontSize = 10.5)
+    {
+        return new Border
+        {
+            Background = Brush(bg ?? Color.FromArgb(28, fg.R, fg.G, fg.B)),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = fontSize,
+                FontWeight = FontWeight.Medium,
+                Foreground = Brush(fg),
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
+    private static Border HoverRow(Control child, double top = 7, double bottom = 7)
+    {
+        var row = new Border
+        {
+            Background = null,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, top, 8, bottom),
+            Child = child
+        };
+        row.PointerEntered += (_, _) => row.Background = Brush(HoverColor);
+        row.PointerExited += (_, _) => row.Background = null;
+        return row;
+    }
+
+    private static void AddRowWithDivider(StackPanel panel, Control row)
+    {
+        if (panel.Children.Count > 0)
+            panel.Children.Add(new Border { Height = 1, Background = Brush(DividerColor), Margin = new Thickness(10, 0, 10, 0) });
+        panel.Children.Add(row);
+    }
+
+    private static TextBlock HintText(string text) => new()
+    {
+        Text = text,
+        FontSize = 12,
+        Foreground = Brush(Text2Color),
+        TextWrapping = TextWrapping.Wrap
+    };
 
     private sealed class CleanCandidate
     {
@@ -217,28 +329,33 @@ public sealed class StorageManagerWindow : Window
 
     private StackPanel BuildAiBody()
     {
-        var panel = new StackPanel { Spacing = 10 };
+        var panel = new StackPanel { Spacing = 12 };
         var actions = new WrapPanel();
-        _aiButton = new Button { Content = "生成 AI 清理建议", Margin = new Thickness(0, 0, 8, 6) };
+        _aiButton = PillButton("生成 AI 清理建议", AccentColor, Colors.White);
         _aiButton.Click += async (_, _) => await GenerateAiSuggestionsAsync();
-        var selectSafe = new Button { Content = "全选可清理缓存", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        var selectSafe = PillButton("全选可清理缓存", AltColor, TextColor);
         selectSafe.Click += (_, _) => SelectCandidates(safeOnly: true);
-        var clearAll = new Button { Content = "全部取消", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        var clearAll = PillButton("全部取消", AltColor, TextColor);
         clearAll.Click += (_, _) => SelectCandidates(safeOnly: false);
-        _aiCleanButton = new Button { Content = "一键清理所选", Margin = new Thickness(0, 0, 8, 6) };
+        _aiCleanButton = PillButton("一键清理所选", Tint(AccentColor, 26), AccentColor);
         _aiCleanButton.Click += async (_, _) => await ExecuteSelectedCleanupAsync();
-        actions.Children.Add(_aiButton);
-        actions.Children.Add(selectSafe);
-        actions.Children.Add(clearAll);
-        actions.Children.Add(_aiCleanButton);
+        foreach (var button in new[] { _aiButton, selectSafe, clearAll, _aiCleanButton })
+        {
+            button.Margin = new Thickness(0, 0, 8, 6);
+            actions.Children.Add(button);
+        }
         panel.Children.Add(actions);
 
+        _aiText.Foreground = Brush(TextColor);
+        _aiText.FontSize = 12.5;
+        _aiText.Opacity = 1;
+        _aiText.LineHeight = 20;
         panel.Children.Add(new Border
         {
-            Background = new SolidColorBrush(Color.Parse("#0D808080")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#1F808080")),
+            Background = Tint(AccentColor, 14),
+            BorderBrush = Tint(AccentColor, 44),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = new CornerRadius(10),
             Padding = new Thickness(14, 12),
             Child = _aiText
         });
@@ -246,11 +363,13 @@ public sealed class StorageManagerWindow : Window
         {
             Text = "选择要清理的项目（扫描后列出可清理目标与用户目录大文件；勾选后点「一键清理所选」，全部先移入废纸篓）：",
             FontSize = 12,
-            Opacity = 0.65,
+            Foreground = Brush(Text2Color),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 0)
         });
         panel.Children.Add(_aiCandidatesPanel);
+        _aiSummaryText.Foreground = Brush(Text2Color);
+        _aiSummaryText.Opacity = 1;
         panel.Children.Add(_aiSummaryText);
         return panel;
     }
@@ -259,18 +378,19 @@ public sealed class StorageManagerWindow : Window
     {
         var panel = new StackPanel { Spacing = 10 };
         var volumeRow = new WrapPanel();
-        var volumeLabel = new TextBlock { Text = "目标 U 盘 / 外置卷：", VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, Margin = new Thickness(0, 0, 8, 6) };
-        volumeRow.Children.Add(volumeLabel);
+        volumeRow.Children.Add(new TextBlock { Text = "目标 U 盘 / 外置卷：", VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, Foreground = Brush(TextColor), Margin = new Thickness(0, 0, 6, 6) });
         _backupVolumeBox.Margin = new Thickness(0, 0, 8, 6);
         volumeRow.Children.Add(_backupVolumeBox);
-        var refreshButton = new Button { Content = "刷新", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        var refreshButton = PillButton("刷新");
+        refreshButton.Margin = new Thickness(0, 0, 8, 6);
         refreshButton.Click += (_, _) =>
         {
             RefreshBackupVolumes();
             RefreshBackupSources();
         };
         volumeRow.Children.Add(refreshButton);
-        var addFolderButton = new Button { Content = "添加文件夹…", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        var addFolderButton = PillButton("添加文件夹…");
+        addFolderButton.Margin = new Thickness(0, 0, 8, 6);
         addFolderButton.Click += async (_, _) => await AddManualFolderAsync();
         volumeRow.Children.Add(addFolderButton);
         panel.Children.Add(volumeRow);
@@ -279,13 +399,18 @@ public sealed class StorageManagerWindow : Window
             UpdateBackupDestText();
             UpdateBackupPlanText();
         };
+        _backupDestText.Foreground = Brush(Text2Color);
+        _backupDetectText.Foreground = Brush(Text2Color);
+        _backupPlanText.Foreground = Brush(Text2Color);
+        _backupStatusText.Foreground = Brush(Text2Color);
         panel.Children.Add(_backupDestText);
         panel.Children.Add(_backupDetectText);
         panel.Children.Add(_backupSourcesPanel);
         var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        _backupButton = new Button { Content = "开始备份所选", FontSize = 12 };
+        _backupButton = PillButton("开始备份所选", AccentColor, Colors.White);
         _backupButton.Click += async (_, _) => await ToggleBackupAsync();
-        _backupRevealButton = new Button { Content = "在访达中显示备份位置", FontSize = 12, IsEnabled = false };
+        _backupRevealButton = PillButton("在访达中显示备份位置", AltColor, Text2Color);
+        _backupRevealButton.IsEnabled = false;
         _backupRevealButton.Click += (_, _) =>
         {
             if (!string.IsNullOrEmpty(_lastBackupRoot)) Reveal(_lastBackupRoot);
@@ -299,7 +424,7 @@ public sealed class StorageManagerWindow : Window
         {
             Text = "增量备份到 <目标卷>/MacExplorerBackup/<来源>/…：同路径且大小/修改时间一致的已备份文件自动跳过；只读源文件、不改不删；仅备份附件/文件，不备份微信聊天数据库 db_storage（.dat 为微信加密原样归档）。",
             FontSize = 11.5,
-            Opacity = 0.6,
+            Foreground = Brush(Text3Color),
             TextWrapping = TextWrapping.Wrap
         });
         return panel;
@@ -307,17 +432,18 @@ public sealed class StorageManagerWindow : Window
 
     private static Control BuildSection(string title, string hint, Control body)
     {
-        var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 16, FontWeight = FontWeight.SemiBold });
+        var stack = new StackPanel { Spacing = 10 };
+        stack.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = Brush(TextColor) });
         if (!string.IsNullOrEmpty(hint))
-            stack.Children.Add(new TextBlock { Text = hint, FontSize = 12, Opacity = 0.6, Margin = new Thickness(0, -4, 0, 2), TextWrapping = TextWrapping.Wrap });
+            stack.Children.Add(new TextBlock { Text = hint, FontSize = 12, Foreground = Brush(Text2Color), Margin = new Thickness(0, -6, 0, 2), TextWrapping = TextWrapping.Wrap });
         stack.Children.Add(body);
         return new Border
         {
-            BorderBrush = new SolidColorBrush(Color.Parse("#26808080")),
+            Background = Brush(SurfaceColor),
+            BorderBrush = Brush(BorderColor),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(16, 14),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(18, 16, 18, 18),
             Child = stack
         };
     }
@@ -375,13 +501,13 @@ public sealed class StorageManagerWindow : Window
         _volumesPanel.Children.Clear();
         long sumTotal = 0, sumFree = 0;
         var count = 0;
+        var items = new List<Control>();
         try
         {
             foreach (var drive in DriveInfo.GetDrives())
             {
                 if (!drive.IsReady) continue;
                 var name = drive.Name;
-                // 系统数据卷与 / 共享同一 APFS 容器；/dev 是 devfs；Recovery 是只读恢复卷——都不计入整机合计。
                 if (name == "/dev" || name.StartsWith("/System/Volumes", StringComparison.Ordinal)
                     || name.StartsWith("/Volumes/Recovery", StringComparison.Ordinal))
                     continue;
@@ -401,46 +527,61 @@ public sealed class StorageManagerWindow : Window
                 var used = total - free;
                 var percent = Math.Round(used * 100d / total, 1);
                 var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-                line.Children.Add(new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center });
+                line.Children.Add(new TextBlock { Text = label, FontSize = 13, FontWeight = FontWeight.Medium, Foreground = Brush(TextColor), VerticalAlignment = VerticalAlignment.Center });
                 var info = new TextBlock
                 {
                     Text = $"已用 {FormatBytes(used)} / {FormatBytes(total)} · 可用 {FormatBytes(free)} · {percent:F1}%",
                     FontSize = 12,
-                    Opacity = 0.7,
+                    Foreground = Brush(Text2Color),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 Grid.SetColumn(info, 1);
                 line.Children.Add(info);
-                var bar = new ProgressBar
-                {
-                    Minimum = 0,
-                    Maximum = 100,
-                    Value = Math.Clamp(percent, 0, 100),
-                    Height = 6,
-                    Margin = new Thickness(0, 6, 0, 0),
-                    HorizontalAlignment = HorizontalAlignment.Stretch
-                };
-                var item = new StackPanel { Spacing = 2 };
+
+                var fillColor = percent >= 90 ? DangerColor : percent >= 75 ? WarningColor : AccentColor;
+                var usedPart = Math.Clamp(percent, 0.01, 99.99);
+                var bar = new Grid { Height = 7, ColumnDefinitions = new ColumnDefinitions($"{usedPart.ToString(CultureInfo.InvariantCulture)}*,{(100 - usedPart).ToString(CultureInfo.InvariantCulture)}*") };
+                bar.Children.Add(new Border { Background = Brush(fillColor), CornerRadius = new CornerRadius(3.5) });
+
+                var item = new StackPanel { Spacing = 7 };
                 item.Children.Add(line);
                 item.Children.Add(bar);
-                _volumesPanel.Children.Add(item);
+                items.Add(item);
             }
         }
         catch { }
 
         if (count > 0)
         {
-            _volumesPanel.Children.Insert(0, new TextBlock
+            var summary = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            summary.Children.Add(new TextBlock
             {
-                Text = $"整机合计：已用 {FormatBytes(sumTotal - sumFree)} / 总容量 {FormatBytes(sumTotal)} · 可用 {FormatBytes(sumFree)}（不含 Recovery / devfs 等系统只读卷）",
+                Text = "整机合计",
                 FontSize = 13,
                 FontWeight = FontWeight.SemiBold,
-                TextWrapping = TextWrapping.Wrap
+                Foreground = Brush(TextColor)
+            });
+            var summaryInfo = new TextBlock
+            {
+                Text = $"已用 {FormatBytes(sumTotal - sumFree)} / 总容量 {FormatBytes(sumTotal)} · 可用 {FormatBytes(sumFree)}",
+                FontSize = 12.5,
+                Foreground = Brush(Text2Color)
+            };
+            Grid.SetColumn(summaryInfo, 1);
+            summary.Children.Add(summaryInfo);
+            _volumesPanel.Children.Add(summary);
+            _volumesPanel.Children.Add(new Border { Height = 1, Background = Brush(DividerColor) });
+            foreach (var item in items) _volumesPanel.Children.Add(item);
+            _volumesPanel.Children.Add(new TextBlock
+            {
+                Text = "不含 Recovery / devfs 等系统只读卷",
+                FontSize = 11,
+                Foreground = Brush(Text3Color)
             });
         }
         else
         {
-            _volumesPanel.Children.Add(new TextBlock { Text = "未能读取磁盘信息", Opacity = 0.6 });
+            _volumesPanel.Children.Add(new TextBlock { Text = "未能读取磁盘信息", Foreground = Brush(Text3Color) });
         }
     }
 
@@ -452,12 +593,12 @@ public sealed class StorageManagerWindow : Window
         _scanButton.Content = "开始扫描";
         _statusText.Text = "尚未扫描 · 点击右上角「开始扫描」查看整机空间分布（完整扫描约 1 分钟，只读不改动任何文件）。本次打开不会自动扫描。";
         _visualPanel.Children.Clear();
-        _visualPanel.Children.Add(new TextBlock { Text = "扫描后在此显示文件类型占比条与目录占用树图。", FontSize = 12, Opacity = 0.6, TextWrapping = TextWrapping.Wrap });
+        _visualPanel.Children.Add(new TextBlock { Text = "扫描后在此显示文件类型占比条与目录占用树图。", FontSize = 12, Foreground = Brush(Text3Color), TextWrapping = TextWrapping.Wrap });
         FillTargets(null);
         _largeFilesPanel.Children.Clear();
-        _largeFilesPanel.Children.Add(new TextBlock { Text = "扫描后显示 ≥10 MB 的大文件。", FontSize = 12, Opacity = 0.6 });
+        _largeFilesPanel.Children.Add(new TextBlock { Text = "扫描后显示 ≥10 MB 的大文件。", FontSize = 12, Foreground = Brush(Text3Color) });
         _largeDirsPanel.Children.Clear();
-        _largeDirsPanel.Children.Add(new TextBlock { Text = "扫描后显示占比最大的目录。", FontSize = 12, Opacity = 0.6 });
+        _largeDirsPanel.Children.Add(new TextBlock { Text = "扫描后显示占比最大的目录。", FontSize = 12, Foreground = Brush(Text3Color) });
         RebuildCleanCandidates();
     }
 
@@ -585,15 +726,15 @@ public sealed class StorageManagerWindow : Window
         long categoryTotal = categories.Sum(pair => pair.Value);
         if (categoryTotal > 0)
         {
-            var bar = new Grid { Height = 20, ColumnSpacing = 2 };
+            var bar = new Grid { Height = 14, ColumnSpacing = 3 };
             for (var i = 0; i < categories.Count; i++)
             {
                 var (name, size) = categories[i];
                 bar.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(Math.Max(1, size), GridUnitType.Star)));
                 var segment = new Border
                 {
-                    Background = new SolidColorBrush(Color.Parse(ColorOfCategory(name))),
-                    CornerRadius = new CornerRadius(4)
+                    Background = Brush(Color.Parse(ColorOfCategory(name))),
+                    CornerRadius = new CornerRadius(7)
                 };
                 ToolTip.SetTip(segment, $"{name} · {FormatBytes(size)} · {size * 100.0 / categoryTotal:F1}%");
                 Grid.SetColumn(segment, i);
@@ -603,34 +744,40 @@ public sealed class StorageManagerWindow : Window
             var legend = new WrapPanel();
             foreach (var (name, size) in categories)
             {
-                var item = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(0, 0, 14, 0) };
+                var item = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Margin = new Thickness(0, 0, 16, 4) };
                 item.Children.Add(new Border
                 {
                     Width = 8,
                     Height = 8,
                     CornerRadius = new CornerRadius(4),
-                    Background = new SolidColorBrush(Color.Parse(ColorOfCategory(name))),
+                    Background = Brush(Color.Parse(ColorOfCategory(name))),
                     VerticalAlignment = VerticalAlignment.Center
                 });
-                item.Children.Add(new TextBlock { Text = $"{name} {FormatBytes(size)} · {size * 100.0 / categoryTotal:F1}%", FontSize = 11.5, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center });
+                item.Children.Add(new TextBlock
+                {
+                    Text = $"{name}  {FormatBytes(size)} · {size * 100.0 / categoryTotal:F1}%",
+                    FontSize = 11.5,
+                    Foreground = Brush(Text2Color),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
                 legend.Children.Add(item);
             }
             _visualPanel.Children.Add(legend);
         }
         else
         {
-            _visualPanel.Children.Add(new TextBlock { Text = "暂无文件类型分布数据", FontSize = 12, Opacity = 0.6 });
+            _visualPanel.Children.Add(new TextBlock { Text = "暂无文件类型分布数据", FontSize = 12, Foreground = Brush(Text3Color) });
         }
 
         if (result.CloudFiles > 0 || result.CloudPlaceholderFiles > 0)
         {
-            var cloudStack = new StackPanel { Spacing = 3 };
+            var cloudStack = new StackPanel { Spacing = 4 };
             if (result.CloudFiles > 0)
                 cloudStack.Children.Add(new TextBlock
                 {
                     Text = $"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个 · {FormatBytes(result.CloudBytes)} —— 占用本地空间；如需腾空间，建议在访达对其选择「移除下载」保留云端，不建议直接删除（会同步到其他设备）",
                     FontSize = 12,
-                    Opacity = 0.85,
+                    Foreground = Brush(TextColor),
                     TextWrapping = TextWrapping.Wrap
                 });
             if (result.CloudPlaceholderFiles > 0)
@@ -638,16 +785,16 @@ public sealed class StorageManagerWindow : Window
                 {
                     Text = $"纯云端占位（未下载到本地）：{result.CloudPlaceholderFiles:N0} 个 · {FormatBytes(result.CloudPlaceholderBytes)} —— 几乎不占本地空间，无需清理",
                     FontSize = 12,
-                    Opacity = 0.85,
+                    Foreground = Brush(Text2Color),
                     TextWrapping = TextWrapping.Wrap
                 });
             _visualPanel.Children.Add(new Border
             {
-                Background = new SolidColorBrush(Color.Parse("#0D3B82F6")),
-                BorderBrush = new SolidColorBrush(Color.Parse("#333B82F6")),
+                Background = Tint(AccentColor, 14),
+                BorderBrush = Tint(AccentColor, 44),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(12, 9),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 10),
                 Child = cloudStack
             });
         }
@@ -661,7 +808,7 @@ public sealed class StorageManagerWindow : Window
             {
                 Width = width,
                 Height = height,
-                Background = new SolidColorBrush(Color.Parse("#10808080")),
+                Background = Brush(Color.Parse("#F6F7F9")),
                 ClipToBounds = true
             };
             for (var i = 0; i < Math.Min(rects.Count, dirs.Count); i++)
@@ -672,38 +819,48 @@ public sealed class StorageManagerWindow : Window
                 var cloud = IsCloudPath(path);
                 var block = new Border
                 {
-                    Width = Math.Max(1, rect.Width - 2),
-                    Height = Math.Max(1, rect.Height - 2),
-                    Background = new SolidColorBrush(Color.Parse(TreemapPalette[i % TreemapPalette.Length])),
-                    CornerRadius = new CornerRadius(4),
+                    Width = Math.Max(1, rect.Width - 3),
+                    Height = Math.Max(1, rect.Height - 3),
+                    Background = Brush(Color.Parse(TreemapPalette[i % TreemapPalette.Length])),
+                    CornerRadius = new CornerRadius(7),
                     ClipToBounds = true
                 };
                 ToolTip.SetTip(block, $"{(cloud ? "[iCloud 本地] " : "")}{ShortPath(path)}\n{FormatBytes(size)} · 点击在访达中显示");
                 var captured = path;
                 block.PointerPressed += (_, _) => Reveal(captured);
-                if (rect.Width > 68 && rect.Height > 28)
+                if (rect.Width > 72 && rect.Height > 30)
                 {
                     var label = Path.GetFileName(path.TrimEnd('/'));
                     if (string.IsNullOrEmpty(label)) label = path;
-                    var labelStack = new StackPanel { Margin = new Thickness(6, 3, 4, 2), Spacing = 0 };
+                    var labelStack = new StackPanel { Margin = new Thickness(8, 5, 6, 3), Spacing = 1 };
                     labelStack.Children.Add(new TextBlock
                     {
-                        Text = (cloud ? "[iCloud 本地] " : "") + label,
+                        Text = (cloud ? "[iCloud] " : "") + label,
                         FontSize = 11,
                         FontWeight = FontWeight.SemiBold,
                         Foreground = Brushes.White,
                         TextTrimming = TextTrimming.CharacterEllipsis
                     });
-                    if (rect.Height > 48)
-                        labelStack.Children.Add(new TextBlock { Text = FormatBytes(size), FontSize = 10, Foreground = Brushes.White, Opacity = 0.85 });
+                    if (rect.Height > 50)
+                        labelStack.Children.Add(new TextBlock { Text = FormatBytes(size), FontSize = 10, Foreground = Brushes.White, Opacity = 0.88 });
                     block.Child = labelStack;
                 }
-                Canvas.SetLeft(block, rect.X + 1);
-                Canvas.SetTop(block, rect.Y + 1);
+                Canvas.SetLeft(block, rect.X + 1.5);
+                Canvas.SetTop(block, rect.Y + 1.5);
                 canvas.Children.Add(block);
             }
-            _visualPanel.Children.Add(new TextBlock { Text = "目录占用树图（面积 = 占用大小，悬停看完整路径，点击在访达中显示）", FontSize = 11, Opacity = 0.6 });
-            _visualPanel.Children.Add(canvas);
+            _visualPanel.Children.Add(new TextBlock
+            {
+                Text = "目录占用树图（面积 = 占用大小，悬停看完整路径，点击色块在访达中显示）",
+                FontSize = 11.5,
+                Foreground = Brush(Text3Color)
+            });
+            _visualPanel.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                ClipToBounds = true,
+                Child = canvas
+            });
         }
     }
 
@@ -781,6 +938,7 @@ public sealed class StorageManagerWindow : Window
 
     private void FillTargets(ScanResult? result)
     {
+        _targetsPanel.Spacing = 0;
         _targetsPanel.Children.Clear();
         foreach (var target in CleanTargets)
         {
@@ -788,64 +946,52 @@ public sealed class StorageManagerWindow : Window
             long? cachedSize = result != null && result.TargetSizes.TryGetValue(target.Name, out var value) ? value : null;
             var exists = cachedSize.HasValue ? cachedSize.Value >= 0 : (Directory.Exists(full) || File.Exists(full));
             var known = cachedSize.HasValue;
-            var dot = new Border
-            {
-                Width = 9,
-                Height = 9,
-                CornerRadius = new CornerRadius(5),
-                Background = new SolidColorBrush(Color.Parse(target.Caution ? "#F59E0B" : "#22C55E")),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var name = new TextBlock { Text = target.Name, FontSize = 13, FontWeight = FontWeight.Medium };
-            var risk = new TextBlock
-            {
-                Text = target.Caution ? "需确认" : "可清理",
-                FontSize = 11,
-                Foreground = new SolidColorBrush(Color.Parse(target.Caution ? "#D97706" : "#16A34A")),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            titleRow.Children.Add(dot);
-            titleRow.Children.Add(name);
-            titleRow.Children.Add(risk);
-            var explain = new TextBlock
-            {
-                Text = $"{ShortPath(full)} · {target.Explanation}",
-                FontSize = 11,
-                Opacity = 0.6,
-                TextWrapping = TextWrapping.Wrap
-            };
-            var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(titleRow);
-            left.Children.Add(explain);
 
             string sizeLabel;
             if (!known) sizeLabel = "未扫描";
             else if (cachedSize!.Value < 0) sizeLabel = "不存在";
             else sizeLabel = FormatBytes(cachedSize.Value);
-            var sizeText = new TextBlock { Text = sizeLabel, FontSize = 12, Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0) };
-            var revealButton = new Button { Content = "访达", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, IsEnabled = exists };
-            var trashButton = new Button
+            var sizeText = new TextBlock { Text = sizeLabel, FontSize = 10.5, FontWeight = FontWeight.Medium, Foreground = Brush(Text2Color) };
+            var sizeBadge = new Border { Background = Brush(AltColor), CornerRadius = new CornerRadius(9), Padding = new Thickness(7, 2), Child = sizeText, VerticalAlignment = VerticalAlignment.Center };
+
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            titleLine.Children.Add(new Border
             {
-                Content = "移到废纸篓",
-                FontSize = 12,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsEnabled = cachedSize is > 0,
-                Margin = new Thickness(6, 0, 0, 0)
-            };
+                Width = 7,
+                Height = 7,
+                CornerRadius = new CornerRadius(4),
+                Background = Brush(target.Caution ? WarningColor : SuccessColor),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            titleLine.Children.Add(new TextBlock { Text = target.Name, FontSize = 13, FontWeight = FontWeight.Medium, Foreground = Brush(TextColor), VerticalAlignment = VerticalAlignment.Center });
+            titleLine.Children.Add(Badge(target.Caution ? "需确认" : "可清理", target.Caution ? WarningColor : SuccessColor));
+            titleLine.Children.Add(sizeBadge);
+
+            var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(titleLine);
+            left.Children.Add(new TextBlock
+            {
+                Text = $"{ShortPath(full)} · {target.Explanation}",
+                FontSize = 11.5,
+                Foreground = Brush(Text2Color),
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var revealButton = PillButton("访达", AltColor, TextColor);
+            revealButton.IsEnabled = exists;
+            var trashButton = PillButton("移到废纸篓", Tint(DangerColor, 24), DangerColor);
+            trashButton.IsEnabled = cachedSize is > 0;
             revealButton.Click += (_, _) => Reveal(full);
             trashButton.Click += async (_, _) => await CleanTargetAsync(target, full, sizeText, trashButton);
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Width = 166, HorizontalAlignment = HorizontalAlignment.Right };
             buttons.Children.Add(revealButton);
             buttons.Children.Add(trashButton);
 
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
             row.Children.Add(left);
-            Grid.SetColumn(sizeText, 1);
-            row.Children.Add(sizeText);
-            Grid.SetColumn(buttons, 2);
+            Grid.SetColumn(buttons, 1);
             row.Children.Add(buttons);
-            _targetsPanel.Children.Add(row);
+            AddRowWithDivider(_targetsPanel, HoverRow(row));
         }
     }
 
@@ -895,23 +1041,25 @@ public sealed class StorageManagerWindow : Window
     {
         var trash = Path.Combine(_home, ".Trash");
         var (count, size) = await Task.Run(() => MeasureTrash(trash));
+        _trashPanel.Spacing = 8;
         _trashPanel.Children.Clear();
         _trashPanel.Children.Add(new TextBlock
         {
             Text = count == 0 ? "回收站是空的" : $"回收站：{count} 项，共占用 {FormatBytes(size)}",
             FontSize = 13,
-            FontWeight = FontWeight.Medium
+            FontWeight = FontWeight.Medium,
+            Foreground = Brush(TextColor)
         });
         _trashPanel.Children.Add(new TextBlock
         {
             Text = $"位置：{ShortPath(trash)} · 清空前会再次确认；清理缓存也会先移到这里",
-            FontSize = 11,
-            Opacity = 0.6
+            FontSize = 11.5,
+            Foreground = Brush(Text3Color)
         });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var openButton = new Button { Content = "打开回收站", FontSize = 12 };
+        var openButton = PillButton("打开回收站", AccentColor, Colors.White);
         openButton.Click += (_, _) => OpenTrashRequested?.Invoke();
-        var revealButton = new Button { Content = "在访达中显示", FontSize = 12 };
+        var revealButton = PillButton("在访达中显示");
         revealButton.Click += (_, _) =>
         {
             try
@@ -921,7 +1069,8 @@ public sealed class StorageManagerWindow : Window
             }
             catch { }
         };
-        var emptyButton = new Button { Content = "清空回收站", FontSize = 12, IsEnabled = count > 0 };
+        var emptyButton = PillButton("清空回收站", Tint(DangerColor, 24), DangerColor);
+        emptyButton.IsEnabled = count > 0;
         emptyButton.Click += async (_, _) => await EmptyTrashAsync(emptyButton);
         buttons.Children.Add(openButton);
         buttons.Children.Add(revealButton);
@@ -1001,6 +1150,9 @@ public sealed class StorageManagerWindow : Window
         _scanCts = cts;
         _scanning = true;
         _scanButton.Content = "取消扫描";
+        _scanButton.Background = Brush(Tint(DangerColor, 40));
+        _scanButton.Foreground = Brush(DangerColor);
+        _scanProgress.IsVisible = true;
         _statusText.Text = "正在扫描整机磁盘（只读）…";
         _largeFilesPanel.Children.Clear();
         _largeDirsPanel.Children.Clear();
@@ -1034,6 +1186,9 @@ public sealed class StorageManagerWindow : Window
         finally
         {
             _scanning = false;
+            _scanProgress.IsVisible = false;
+            _scanButton.Background = Brush(AccentColor);
+            _scanButton.Foreground = Brushes.White;
         }
 
         if (result == null)
@@ -1068,10 +1223,11 @@ public sealed class StorageManagerWindow : Window
 
     private void FillLargeFiles(List<(string Path, long Size)> files)
     {
+        _largeFilesPanel.Spacing = 0;
         _largeFilesPanel.Children.Clear();
         if (files.Count == 0)
         {
-            _largeFilesPanel.Children.Add(new TextBlock { Text = "没有发现 10 MB 以上的文件", Opacity = 0.6, FontSize = 12 });
+            _largeFilesPanel.Children.Add(new TextBlock { Text = "没有发现 10 MB 以上的文件", FontSize = 12, Foreground = Brush(Text3Color), Margin = new Thickness(10, 6) });
             return;
         }
         foreach (var item in files)
@@ -1080,73 +1236,88 @@ public sealed class StorageManagerWindow : Window
             var name = Path.GetFileName(path);
             var directory = ShortPath(Path.GetDirectoryName(path) ?? "");
             var cloud = IsCloudPath(path);
-            var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(new TextBlock
+
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            titleLine.Children.Add(new TextBlock
             {
-                Text = cloud ? $"{name}  ·  {FormatBytes(item.Size)}  ·  iCloud 云盘本地副本" : $"{name}  ·  {FormatBytes(item.Size)}",
+                Text = name,
                 FontSize = 13,
                 FontWeight = FontWeight.Medium,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                Foreground = Brush(TextColor),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
             });
-            left.Children.Add(new TextBlock { Text = directory, FontSize = 11, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis });
-            var revealButton = new Button { Content = "访达", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            titleLine.Children.Add(Badge(FormatBytes(item.Size), Text2Color, AltColor, 11));
+            if (cloud)
+                titleLine.Children.Add(Badge("iCloud 本地副本", AccentColor));
+            var left = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            left.Children.Add(titleLine);
+            left.Children.Add(new TextBlock { Text = directory, FontSize = 11.5, Foreground = Brush(Text2Color), TextTrimming = TextTrimming.CharacterEllipsis });
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Width = 166, HorizontalAlignment = HorizontalAlignment.Right };
+            var revealButton = PillButton("访达", AltColor, TextColor);
             revealButton.Click += (_, _) => Reveal(path);
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            buttons.Children.Add(revealButton);
+            actions.Children.Add(revealButton);
+            Button? trashButton = null;
             if (cloud)
             {
-                buttons.Children.Add(new TextBlock { Text = "保留云端 · 可在访达「移除下载」", FontSize = 11, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+                var cloudBadge = Badge("保留云端", AccentColor);
+                ToolTip.SetTip(cloudBadge, "可在访达对其选择「移除下载」保留云端，不建议直接删除（会同步到其他设备）");
+                actions.Children.Add(cloudBadge);
             }
             else
             {
-                var trashButton = new Button { Content = "移到废纸篓", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
-                trashButton.Click += async (_, _) => await TrashRowAsync(path, left, trashButton);
-                buttons.Children.Add(trashButton);
+                trashButton = PillButton("移到废纸篓", Tint(DangerColor, 24), DangerColor);
+                actions.Children.Add(trashButton);
             }
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
             row.Children.Add(left);
-            Grid.SetColumn(buttons, 1);
-            row.Children.Add(buttons);
-            _largeFilesPanel.Children.Add(row);
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+            var rowBorder = HoverRow(row);
+            if (trashButton != null)
+            {
+                var capturedButton = trashButton;
+                capturedButton.Click += async (_, _) => await TrashRowAsync(path, rowBorder, capturedButton);
+            }
+            AddRowWithDivider(_largeFilesPanel, rowBorder);
         }
     }
 
     private void FillLargeDirs(List<(string Path, long Size)> dirs)
     {
+        _largeDirsPanel.Spacing = 0;
         _largeDirsPanel.Children.Clear();
         if (dirs.Count == 0)
         {
-            _largeDirsPanel.Children.Add(new TextBlock { Text = "没有可显示的目录数据", Opacity = 0.6, FontSize = 12 });
+            _largeDirsPanel.Children.Add(new TextBlock { Text = "没有可显示的目录数据", FontSize = 12, Foreground = Brush(Text3Color), Margin = new Thickness(10, 6) });
             return;
         }
         foreach (var item in dirs)
         {
             var path = item.Path;
             var cloud = IsCloudPath(path);
-            var left = new TextBlock
+            var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+            titleLine.Children.Add(new TextBlock
             {
-                Text = (cloud ? "[iCloud 本地] " : "") + ShortPath(path),
+                Text = ShortPath(path),
                 FontSize = 12.5,
+                Foreground = Brush(TextColor),
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            var sizeText = new TextBlock
-            {
-                Text = FormatBytes(item.Size),
-                FontSize = 12.5,
-                FontWeight = FontWeight.Medium,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(12, 0)
-            };
-            var revealButton = new Button { Content = "访达", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            });
+            if (cloud) titleLine.Children.Add(Badge("iCloud 本地", AccentColor));
+            var revealButton = PillButton("访达", AltColor, TextColor);
             revealButton.Click += (_, _) => Reveal(path);
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
-            row.Children.Add(left);
-            Grid.SetColumn(sizeText, 1);
-            row.Children.Add(sizeText);
-            Grid.SetColumn(revealButton, 2);
-            row.Children.Add(revealButton);
-            _largeDirsPanel.Children.Add(row);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Width = 166, HorizontalAlignment = HorizontalAlignment.Right };
+            actions.Children.Add(Badge(FormatBytes(item.Size), Text2Color, AltColor, 11));
+            actions.Children.Add(revealButton);
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+            row.Children.Add(titleLine);
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+            AddRowWithDivider(_largeDirsPanel, HoverRow(row, 6, 6));
         }
     }
 
@@ -1225,12 +1396,20 @@ public sealed class StorageManagerWindow : Window
 
     private void AddCleanCandidate(CleanCandidate candidate, string label)
     {
-        var box = new CheckBox { Content = label, IsChecked = false, FontSize = 12.5 };
+        var box = new CheckBox { Content = label, IsChecked = false, FontSize = 12.5, Foreground = Brush(TextColor) };
         ToolTip.SetTip(box, candidate.Path);
         box.IsCheckedChanged += (_, _) => UpdateAiCleanSummary();
         candidate.Box = box;
         _candidates.Add(candidate);
-        _aiCandidatesPanel.Children.Add(box);
+        _aiCandidatesPanel.Children.Add(new Border
+        {
+            Background = Brush(Color.Parse("#FAFAFB")),
+            BorderBrush = Brush(DividerColor),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 6, 10, 6),
+            Child = box
+        });
     }
 
     private void SelectCandidates(bool safeOnly)
@@ -1717,26 +1896,26 @@ public sealed class StorageManagerWindow : Window
         void Add(string key, string label, string path, bool manual = false)
         {
             if (_backupRows.Any(r => string.Equals(r.Path, path, StringComparison.Ordinal))) return;
-            var check = new CheckBox { Content = label, IsChecked = true, FontSize = 12.5 };
+            var check = new CheckBox { Content = label, IsChecked = true, FontSize = 12.5, Foreground = Brush(TextColor) };
             var pathText = new TextBlock
             {
                 Text = ShortPath(path),
                 FontSize = 11,
-                Opacity = 0.55,
+                Foreground = Brush(Text3Color),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(24, 0, 0, 0)
             };
             var left = new StackPanel { Spacing = 2 };
             left.Children.Add(check);
             left.Children.Add(pathText);
-            var sizeText = new TextBlock { Text = "统计中…", FontSize = 12, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0) };
-            var reveal = new Button { Content = "访达", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            var sizeText = new TextBlock { Text = "统计中…", FontSize = 12, Foreground = Brush(Text2Color), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0) };
+            var reveal = PillButton("访达", AltColor, TextColor, 11.5);
             reveal.Click += (_, _) => Reveal(path);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             buttons.Children.Add(reveal);
             if (manual)
             {
-                var remove = new Button { Content = "移除", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+                var remove = PillButton("移除", Tint(DangerColor, 24), DangerColor, 11.5);
                 remove.Click += (_, _) =>
                 {
                     _manualBackupPaths.Remove(path);
@@ -1840,7 +2019,7 @@ public sealed class StorageManagerWindow : Window
             ? $"已发现 {_backupRows.Count} 个可备份来源（微信仅备份附件/文件，不含聊天数据库 db_storage）。"
             : $"已发现 {_backupRows.Count} 个来源；需要注意：\n• " + string.Join("\n• ", issues);
         if (_backupRows.Count == 0)
-            _backupSourcesPanel.Children.Add(new TextBlock { Text = "没有可备份的来源，可点「添加文件夹…」手动选择。", FontSize = 12, Opacity = 0.6, TextWrapping = TextWrapping.Wrap });
+            _backupSourcesPanel.Children.Add(new TextBlock { Text = "没有可备份的来源，可点「添加文件夹…」手动选择。", FontSize = 12, Foreground = Brush(Text3Color), TextWrapping = TextWrapping.Wrap });
 
         UpdateBackupPlanText();
         if (_backupRows.Count == 0) return;
@@ -2118,10 +2297,14 @@ public sealed class StorageManagerWindow : Window
             SizeToContent = SizeToContent.Height,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            ShowInTaskbar = false
+            ShowInTaskbar = false,
+            Background = Brush(SurfaceColor)
         };
-        var okButton = new Button { Content = "确认", MinWidth = 76 };
-        var cancelButton = new Button { Content = "取消", MinWidth = 76, Margin = new Thickness(8, 0, 0, 0) };
+        var okButton = PillButton("确认", DangerColor, Colors.White, 12.5);
+        okButton.Padding = new Thickness(18, 0, 18, 0);
+        var cancelButton = PillButton("取消", AltColor, TextColor, 12.5);
+        cancelButton.Padding = new Thickness(18, 0, 18, 0);
+        cancelButton.Margin = new Thickness(8, 0, 0, 0);
         okButton.Click += (_, _) =>
         {
             confirmed = true;
@@ -2131,8 +2314,8 @@ public sealed class StorageManagerWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(cancelButton);
         buttons.Children.Add(okButton);
-        var stack = new StackPanel { Spacing = 14, Margin = new Thickness(20) };
-        stack.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap });
+        var stack = new StackPanel { Spacing = 16, Margin = new Thickness(22) };
+        stack.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13, LineHeight = 20, Foreground = Brush(TextColor) });
         stack.Children.Add(buttons);
         dialog.Content = stack;
         await dialog.ShowDialog(this);
