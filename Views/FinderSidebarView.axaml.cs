@@ -373,6 +373,7 @@ public partial class FinderSidebarView : UserControl
         ToggleClass(VolumeItem, string.Equals(current, rootDir, cmp));
         ToggleClass(ApplicationsItem, !OperatingSystem.IsWindows() && string.Equals(current, "/Applications", cmp));
         ToggleClass(TrashItem, ViewModel.IsTrashActive);
+        ToggleClass(RecycleBinItem, ViewModel.IsTrashActive);
         ToggleClass(NetworkItem, ViewModel.IsNetworkPage);
 
         ToggleClass(AiPeopleItem, ViewModel.IsAiView && ViewModel.AiViewMode == AiViewMode.People);
@@ -503,6 +504,13 @@ public partial class FinderSidebarView : UserControl
             return true;
         }
 
+        if (border == StorageSpaceItem)
+        {
+            if (TopLevel.GetTopLevel(this) is MainWindow storageWindow)
+                storageWindow.OpenStorageManager();
+            return true;
+        }
+
         if (ViewModel == null)
             return false;
 
@@ -511,7 +519,7 @@ public partial class FinderSidebarView : UserControl
         if (border.Tag is NetworkLocationRow { Server: not null }) path = null;
         AiViewMode? aiMode = null;
 
-        if (border == TrashItem) path = ViewModel.TrashPath;
+        if (border == TrashItem || border == RecycleBinItem) path = ViewModel.TrashPath;
         else if (border == AiPeopleItem) aiMode = AiViewMode.People;
         else if (border == AiCategoriesItem) aiMode = AiViewMode.Categories;
         else if (border == AiLocationsItem) aiMode = AiViewMode.Locations;

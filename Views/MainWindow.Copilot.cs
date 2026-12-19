@@ -808,6 +808,23 @@ public partial class MainWindow
         }
         else
             content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
+        // 右键复制消息正文（流式回复时 Tag 会随最新文本更新）。
+        content.Tag = text;
+        ContextMenu CreateCopyMenu()
+        {
+            var copyItem = new MenuItem { Header = MacExplorer.Services.Impl.LocalizationText.Get("ui.012") };
+            copyItem.Click += async (_, _) =>
+            {
+                var latest = content.Tag as string ?? text;
+                if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+                    await clipboard.SetTextAsync(latest);
+            };
+            var menu = new ContextMenu();
+            menu.Items.Add(copyItem);
+            return menu;
+        }
+        content.ContextMenu = CreateCopyMenu();
+        message.ContextMenu = CreateCopyMenu();
         message.Children.Add(new Border
         {
             Child = content,
@@ -830,6 +847,7 @@ public partial class MainWindow
             {
                 if (value.Text == lastText) return;
                 markdown?.SetMarkdown(value.Text);
+                if (markdown != null) markdown.Tag = value.Text;
                 lastText = value.Text;
             });
         }

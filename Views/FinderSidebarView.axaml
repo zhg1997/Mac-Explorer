@@ -663,6 +663,37 @@
                     </StackPanel>
                 </StackPanel>
 
+                <!-- ═══ 存储 Storage ═══ -->
+                <StackPanel x:Name="StorageSection" Tag="storage" Classes="rail-secondary" Background="Transparent">
+                    <Grid x:Name="StorageSectionHeader" Classes="sidebar-section-header sidebar-category-header rail-secondary">
+                        <Border Classes="sidebar-section-header-bg">
+                            <Grid ColumnDefinitions="*,Auto,Auto" Background="Transparent">
+                                <TextBlock Grid.Column="0" Text="存储" Classes="sidebar-section-title"/>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                    <StackPanel Classes="rail-secondary">
+                        <!-- Storage space manager -->
+                        <Border Classes="sidebar-item" x:Name="StorageSpaceItem"
+                                PointerPressed="OnSidebarItemPressed"
+                                ToolTip.Tip="整机磁盘占用、可清理缓存、大文件与回收站管理">
+                            <StackPanel Orientation="Horizontal" Background="Transparent">
+                                <PathIcon Data="{x:Static icons:Icons.ExternalDrive}" Classes="sidebar-icon"/>
+                                <TextBlock Text="存储空间" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <!-- Recycle bin -->
+                        <Border Classes="sidebar-item" x:Name="RecycleBinItem"
+                                PointerPressed="OnSidebarItemPressed"
+                                ToolTip.Tip="打开回收站（废纸篓）">
+                            <StackPanel Orientation="Horizontal" Background="Transparent">
+                                <PathIcon Data="{x:Static icons:Icons.Trash}" Classes="sidebar-icon"/>
+                                <TextBlock Text="回收站" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+
                 <!-- ═══ AI 智能 AI ═══ -->
                 <StackPanel x:Name="AiSection" Tag="ai" Classes="rail-secondary"
                             IsVisible="{Binding ShowSidebarAiSection}" Background="Transparent">
