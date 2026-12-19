@@ -1064,8 +1064,10 @@ public sealed class StorageManagerWindow : Window
         try
         {
             var (endpoint, model, key) = ReadAiConfig();
+            Uri? uri = null;
             var configured = !string.IsNullOrWhiteSpace(key)
-                && Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+                && Uri.TryCreate(endpoint, UriKind.Absolute, out uri)
+                && uri != null
                 && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
             if (!configured || uri == null)
             {
