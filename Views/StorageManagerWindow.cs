@@ -16,6 +16,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using MacExplorer.Copilot;
 using Microsoft.Extensions.DependencyInjection;
@@ -72,15 +73,26 @@ public sealed class StorageManagerWindow : Window
     private readonly StackPanel _largeFilesPanel = new() { Spacing = 8 };
     private readonly StackPanel _largeDirsPanel = new() { Spacing = 8 };
     private readonly StackPanel _trashPanel = new() { Spacing = 8 };
-    private readonly TextBlock _aiText = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Opacity = 0.9, Text = "扫描后点击「生成 AI 清理建议」：已配置模型时由 Copilot 模型分析，未配置时使用内置规则建议。" };
+    private readonly TextBlock _aiText = new() { FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Opacity = 0.92, Text = "扫描后点击「生成 AI 清理建议」：已配置模型时由 Copilot 模型分析，未配置时使用内置规则建议；随后可在下方勾选项目一键清理。" };
     private Button _aiButton = null!;
+    private Button _aiCleanButton = null!;
+    private readonly StackPanel _aiCandidatesPanel = new() { Spacing = 6 };
+    private readonly TextBlock _aiSummaryText = new() { FontSize = 12, Opacity = 0.75, TextWrapping = TextWrapping.Wrap };
+    private readonly List<CleanCandidate> _candidates = [];
+    private bool _cleaning;
     private Button _scanButton = null!;
-    private readonly StackPanel _backupSourcesPanel = new() { Spacing = 4 };
+    private readonly StackPanel _backupSourcesPanel = new() { Spacing = 8 };
     private readonly ComboBox _backupVolumeBox = new() { MinWidth = 320, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock _backupDestText = new() { FontSize = 12, Opacity = 0.7, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _backupDetectText = new() { FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _backupPlanText = new() { FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _backupStatusText = new() { FontSize = 12, Opacity = 0.8, TextWrapping = TextWrapping.Wrap };
     private Button _backupButton = null!;
-    private readonly List<(CheckBox Box, string Key, string Display, string SourcePath)> _backupChecks = [];
+    private Button _backupRevealButton = null!;
+    private readonly List<BackupRow> _backupRows = [];
+    private readonly List<string> _manualBackupPaths = [];
+    private readonly Dictionary<string, (long Size, int Files)> _sourceStats = new(StringComparer.Ordinal);
+    private string? _lastBackupRoot;
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _backupCts;
     private bool _scanning;
@@ -133,10 +145,10 @@ public sealed class StorageManagerWindow : Window
         scrollStack.Children.Add(BuildSection("磁盘概览", "所有已挂载卷的容量与可用空间（实时读取）", _volumesPanel));
         scrollStack.Children.Add(BuildSection("存储空间可视化", "文件类型占比 + 目录占用树图（面积 = 占用大小，点击色块在访达中显示）", _visualPanel));
         scrollStack.Children.Add(BuildSection("可清理目标", "带风险标记的常见缓存与残留；清理即移入废纸篓（大小随扫描结果缓存）", _targetsPanel));
-        scrollStack.Children.Add(BuildSection("大文件 Top 30", "占用空间最大的文件（≥10 MB）；☁ 标记为 iCloud/云端文件，无需清理", _largeFilesPanel));
+        scrollStack.Children.Add(BuildSection("大文件 Top 30", "占用空间最大的文件（≥10 MB）；iCloud 云盘本地副本单独标记，不提供一键删除，建议移除下载保留云端", _largeFilesPanel));
         scrollStack.Children.Add(BuildSection("目录占用 Top 20", "整机递归统计的最大目录", _largeDirsPanel));
-        scrollStack.Children.Add(BuildSection("AI 清理建议", "结合扫描结果给出安全、可执行的清理顺序建议（只给建议，不会自动删除）", BuildAiBody()));
-        scrollStack.Children.Add(BuildSection("备份微信 / WPS 到 U 盘", "把微信聊天文件与 WPS 备份/云缓存复制到外置卷（只读源文件，不删不改）", BuildBackupBody()));
+        scrollStack.Children.Add(BuildSection("AI 清理建议", "生成清理建议，并勾选项目一键清理（先移入废纸篓）；支持 Copilot 模型或内置规则", BuildAiBody()));
+        scrollStack.Children.Add(BuildSection("备份微信 / WPS 到 U 盘", "增量备份微信附件与 WPS 备份/云缓存到外置卷（只读源文件，不删不改）", BuildBackupBody()));
         scrollStack.Children.Add(BuildSection("回收站", "查看与清空废纸篓，或打开应用内废纸篓页面", _trashPanel));
 
         var scroll = new ScrollViewer
@@ -181,40 +193,115 @@ public sealed class StorageManagerWindow : Window
         };
     }
 
+    private sealed class CleanCandidate
+    {
+        public CheckBox Box = null!;
+        public CleanTarget? Target;
+        public string Path = "";
+        public string Name = "";
+        public long Size;
+        public bool Caution;
+    }
+
+    private sealed class BackupRow
+    {
+        public CheckBox Box = null!;
+        public string Key = "";
+        public string Label = "";
+        public string Path = "";
+        public TextBlock SizeText = null!;
+        public bool Manual;
+    }
+
+    private sealed record BackupFile(string Source, string Key, string Relative, long Length, long MtimeTicks);
+
     private StackPanel BuildAiBody()
     {
         var panel = new StackPanel { Spacing = 10 };
-        _aiButton = new Button { Content = "生成 AI 清理建议", HorizontalAlignment = HorizontalAlignment.Left };
+        var actions = new WrapPanel();
+        _aiButton = new Button { Content = "生成 AI 清理建议", Margin = new Thickness(0, 0, 8, 6) };
         _aiButton.Click += async (_, _) => await GenerateAiSuggestionsAsync();
-        panel.Children.Add(_aiButton);
-        panel.Children.Add(_aiText);
+        var selectSafe = new Button { Content = "全选可清理缓存", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        selectSafe.Click += (_, _) => SelectCandidates(safeOnly: true);
+        var clearAll = new Button { Content = "全部取消", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        clearAll.Click += (_, _) => SelectCandidates(safeOnly: false);
+        _aiCleanButton = new Button { Content = "一键清理所选", Margin = new Thickness(0, 0, 8, 6) };
+        _aiCleanButton.Click += async (_, _) => await ExecuteSelectedCleanupAsync();
+        actions.Children.Add(_aiButton);
+        actions.Children.Add(selectSafe);
+        actions.Children.Add(clearAll);
+        actions.Children.Add(_aiCleanButton);
+        panel.Children.Add(actions);
+
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#0D808080")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#1F808080")),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12),
+            Child = _aiText
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "选择要清理的项目（扫描后列出可清理目标与用户目录大文件；勾选后点「一键清理所选」，全部先移入废纸篓）：",
+            FontSize = 12,
+            Opacity = 0.65,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0)
+        });
+        panel.Children.Add(_aiCandidatesPanel);
+        panel.Children.Add(_aiSummaryText);
         return panel;
     }
 
     private StackPanel BuildBackupBody()
     {
         var panel = new StackPanel { Spacing = 10 };
-        var volumeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        volumeRow.Children.Add(new TextBlock { Text = "目标 U 盘 / 外置卷：", VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5 });
+        var volumeRow = new WrapPanel();
+        var volumeLabel = new TextBlock { Text = "目标 U 盘 / 外置卷：", VerticalAlignment = VerticalAlignment.Center, FontSize = 12.5, Margin = new Thickness(0, 0, 8, 6) };
+        volumeRow.Children.Add(volumeLabel);
+        _backupVolumeBox.Margin = new Thickness(0, 0, 8, 6);
         volumeRow.Children.Add(_backupVolumeBox);
-        var refreshButton = new Button { Content = "刷新", FontSize = 12 };
+        var refreshButton = new Button { Content = "刷新", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
         refreshButton.Click += (_, _) =>
         {
             RefreshBackupVolumes();
             RefreshBackupSources();
         };
         volumeRow.Children.Add(refreshButton);
+        var addFolderButton = new Button { Content = "添加文件夹…", FontSize = 12, Margin = new Thickness(0, 0, 8, 6) };
+        addFolderButton.Click += async (_, _) => await AddManualFolderAsync();
+        volumeRow.Children.Add(addFolderButton);
         panel.Children.Add(volumeRow);
-        _backupVolumeBox.SelectionChanged += (_, _) => UpdateBackupDestText();
+        _backupVolumeBox.SelectionChanged += (_, _) =>
+        {
+            UpdateBackupDestText();
+            UpdateBackupPlanText();
+        };
         panel.Children.Add(_backupDestText);
-        panel.Children.Add(new TextBlock { Text = "选择要备份的内容（保存到 <目标卷>/MacExplorerBackup/<时间戳>/）：", FontSize = 12, Opacity = 0.65 });
+        panel.Children.Add(_backupDetectText);
         panel.Children.Add(_backupSourcesPanel);
         var actionRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _backupButton = new Button { Content = "开始备份所选", FontSize = 12 };
         _backupButton.Click += async (_, _) => await ToggleBackupAsync();
+        _backupRevealButton = new Button { Content = "在访达中显示备份位置", FontSize = 12, IsEnabled = false };
+        _backupRevealButton.Click += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(_lastBackupRoot)) Reveal(_lastBackupRoot);
+        };
         actionRow.Children.Add(_backupButton);
+        actionRow.Children.Add(_backupRevealButton);
         panel.Children.Add(actionRow);
+        panel.Children.Add(_backupPlanText);
         panel.Children.Add(_backupStatusText);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "增量备份到 <目标卷>/MacExplorerBackup/<来源>/…：同路径且大小/修改时间一致的已备份文件自动跳过；只读源文件、不改不删；仅备份附件/文件，不备份微信聊天数据库 db_storage（.dat 为微信加密原样归档）。",
+            FontSize = 11.5,
+            Opacity = 0.6,
+            TextWrapping = TextWrapping.Wrap
+        });
         return panel;
     }
 
@@ -371,6 +458,7 @@ public sealed class StorageManagerWindow : Window
         _largeFilesPanel.Children.Add(new TextBlock { Text = "扫描后显示 ≥10 MB 的大文件。", FontSize = 12, Opacity = 0.6 });
         _largeDirsPanel.Children.Clear();
         _largeDirsPanel.Children.Add(new TextBlock { Text = "扫描后显示占比最大的目录。", FontSize = 12, Opacity = 0.6 });
+        RebuildCleanCandidates();
     }
 
     private void ApplyScanResult(ScanResult result, bool fromCache)
@@ -381,13 +469,17 @@ public sealed class StorageManagerWindow : Window
         FillTargets(result);
         FillLargeFiles(result.TopFiles);
         FillLargeDirs(result.TopDirs);
+        RebuildCleanCandidates();
         var prefix = fromCache
             ? $"上次扫描：{result.ScannedAt.LocalDateTime:yyyy-MM-dd HH:mm}（本次打开未扫描）"
             : "扫描完成";
-        var cloud = result.CloudFiles > 0
-            ? $" · ☁ 云端文件 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}，无需清理）"
-            : " · ☁ 未发现云端文件";
-        _statusText.Text = $"{prefix} · 用时 {result.DurationSeconds:F1}s · {result.FileCount:N0} 个文件 · 共 {FormatBytes(result.TotalBytes)} · 权限受限跳过 {result.Skipped} 处{cloud}";
+        var cloudParts = new List<string>();
+        if (result.CloudFiles > 0)
+            cloudParts.Add($"iCloud 云盘本地副本 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}）");
+        if (result.CloudPlaceholderFiles > 0)
+            cloudParts.Add($"纯云端占位 {result.CloudPlaceholderFiles:N0} 个（几乎不占本地空间）");
+        var cloudText = cloudParts.Count > 0 ? " · " + string.Join(" · ", cloudParts) : " · 未发现 iCloud 云盘文件";
+        _statusText.Text = $"{prefix} · 用时 {result.DurationSeconds:F1}s · {result.FileCount:N0} 个文件 · 共 {FormatBytes(result.TotalBytes)} · 权限受限跳过 {result.Skipped} 处{cloudText}";
         if (!fromCache) SaveCache(result);
     }
 
@@ -397,7 +489,7 @@ public sealed class StorageManagerWindow : Window
         {
             Directory.CreateDirectory(CacheDirectory);
             var sb = new StringBuilder();
-            sb.AppendLine("MEStorageScan\tv1");
+            sb.AppendLine("MEStorageScan\tv2");
             sb.AppendLine(string.Join("\t", new[]
             {
                 "META", result.ScannedAt.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture),
@@ -406,7 +498,9 @@ public sealed class StorageManagerWindow : Window
                 result.FileCount.ToString(CultureInfo.InvariantCulture),
                 result.Skipped.ToString(CultureInfo.InvariantCulture),
                 result.CloudBytes.ToString(CultureInfo.InvariantCulture),
-                result.CloudFiles.ToString(CultureInfo.InvariantCulture)
+                result.CloudFiles.ToString(CultureInfo.InvariantCulture),
+                result.CloudPlaceholderBytes.ToString(CultureInfo.InvariantCulture),
+                result.CloudPlaceholderFiles.ToString(CultureInfo.InvariantCulture)
             }));
             foreach (var pair in result.Categories)
                 sb.AppendLine($"C\t{SanitizeField(pair.Key)}\t{pair.Value.ToString(CultureInfo.InvariantCulture)}");
@@ -427,7 +521,9 @@ public sealed class StorageManagerWindow : Window
         {
             if (!File.Exists(CacheFile)) return null;
             var lines = File.ReadAllLines(CacheFile, Encoding.UTF8);
-            if (lines.Length < 2 || lines[0].Trim() != "MEStorageScan\tv1") return null;
+            if (lines.Length < 2) return null;
+            var header = lines[0].Trim();
+            if (header != "MEStorageScan\tv1" && header != "MEStorageScan\tv2") return null;
             var result = new ScanResult();
             foreach (var line in lines.Skip(1))
             {
@@ -445,6 +541,11 @@ public sealed class StorageManagerWindow : Window
                         _ = int.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out result.Skipped);
                         _ = long.TryParse(parts[6], NumberStyles.Integer, CultureInfo.InvariantCulture, out result.CloudBytes);
                         _ = long.TryParse(parts[7], NumberStyles.Integer, CultureInfo.InvariantCulture, out result.CloudFiles);
+                        if (parts.Length >= 10)
+                        {
+                            _ = long.TryParse(parts[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out result.CloudPlaceholderBytes);
+                            _ = long.TryParse(parts[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out result.CloudPlaceholderFiles);
+                        }
                         break;
                     case "C" when parts.Length >= 3:
                         if (long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var csize))
@@ -521,14 +622,33 @@ public sealed class StorageManagerWindow : Window
             _visualPanel.Children.Add(new TextBlock { Text = "暂无文件类型分布数据", FontSize = 12, Opacity = 0.6 });
         }
 
-        if (result.CloudFiles > 0)
+        if (result.CloudFiles > 0 || result.CloudPlaceholderFiles > 0)
         {
-            _visualPanel.Children.Add(new TextBlock
+            var cloudStack = new StackPanel { Spacing = 3 };
+            if (result.CloudFiles > 0)
+                cloudStack.Children.Add(new TextBlock
+                {
+                    Text = $"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个 · {FormatBytes(result.CloudBytes)} —— 占用本地空间；如需腾空间，建议在访达对其选择「移除下载」保留云端，不建议直接删除（会同步到其他设备）",
+                    FontSize = 12,
+                    Opacity = 0.85,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            if (result.CloudPlaceholderFiles > 0)
+                cloudStack.Children.Add(new TextBlock
+                {
+                    Text = $"纯云端占位（未下载到本地）：{result.CloudPlaceholderFiles:N0} 个 · {FormatBytes(result.CloudPlaceholderBytes)} —— 几乎不占本地空间，无需清理",
+                    FontSize = 12,
+                    Opacity = 0.85,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            _visualPanel.Children.Add(new Border
             {
-                Text = $"☁ iCloud / 云端文件：{result.CloudFiles:N0} 个，共 {FormatBytes(result.CloudBytes)} —— 位于 iCloud 云盘或云端占位目录，无需清理，已从清理建议中排除",
-                FontSize = 12,
-                Opacity = 0.8,
-                TextWrapping = TextWrapping.Wrap
+                Background = new SolidColorBrush(Color.Parse("#0D3B82F6")),
+                BorderBrush = new SolidColorBrush(Color.Parse("#333B82F6")),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 9),
+                Child = cloudStack
             });
         }
 
@@ -558,7 +678,7 @@ public sealed class StorageManagerWindow : Window
                     CornerRadius = new CornerRadius(4),
                     ClipToBounds = true
                 };
-                ToolTip.SetTip(block, $"{(cloud ? "☁ 云端 · " : "")}{ShortPath(path)}\n{FormatBytes(size)} · 点击在访达中显示");
+                ToolTip.SetTip(block, $"{(cloud ? "[iCloud 本地] " : "")}{ShortPath(path)}\n{FormatBytes(size)} · 点击在访达中显示");
                 var captured = path;
                 block.PointerPressed += (_, _) => Reveal(captured);
                 if (rect.Width > 68 && rect.Height > 28)
@@ -568,7 +688,7 @@ public sealed class StorageManagerWindow : Window
                     var labelStack = new StackPanel { Margin = new Thickness(6, 3, 4, 2), Spacing = 0 };
                     labelStack.Children.Add(new TextBlock
                     {
-                        Text = (cloud ? "☁ " : "") + label,
+                        Text = (cloud ? "[iCloud 本地] " : "") + label,
                         FontSize = 11,
                         FontWeight = FontWeight.SemiBold,
                         Foreground = Brushes.White,
@@ -963,7 +1083,7 @@ public sealed class StorageManagerWindow : Window
             var left = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             left.Children.Add(new TextBlock
             {
-                Text = cloud ? $"{name}  ·  {FormatBytes(item.Size)}  ·  ☁ iCloud 云端（无需清理）" : $"{name}  ·  {FormatBytes(item.Size)}",
+                Text = cloud ? $"{name}  ·  {FormatBytes(item.Size)}  ·  iCloud 云盘本地副本" : $"{name}  ·  {FormatBytes(item.Size)}",
                 FontSize = 13,
                 FontWeight = FontWeight.Medium,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -975,7 +1095,7 @@ public sealed class StorageManagerWindow : Window
             buttons.Children.Add(revealButton);
             if (cloud)
             {
-                buttons.Children.Add(new TextBlock { Text = "☁ 云端不占本地清理额度", FontSize = 11, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
+                buttons.Children.Add(new TextBlock { Text = "保留云端 · 可在访达「移除下载」", FontSize = 11, Opacity = 0.65, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
             }
             else
             {
@@ -1005,7 +1125,7 @@ public sealed class StorageManagerWindow : Window
             var cloud = IsCloudPath(path);
             var left = new TextBlock
             {
-                Text = (cloud ? "☁ " : "") + ShortPath(path),
+                Text = (cloud ? "[iCloud 本地] " : "") + ShortPath(path),
                 FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis
@@ -1047,7 +1167,190 @@ public sealed class StorageManagerWindow : Window
         }
     }
 
-    // ── AI 清理建议 ───────────────────────────────────────────
+    // ── AI 清理建议 + 勾选项目一键清理 ─────────────────────────
+
+    private bool IsUserCleanablePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (IsCloudPath(path)) return false;
+        if (!path.StartsWith(_home + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return false;
+        var relative = path[(_home.Length + 1)..];
+        if (relative.StartsWith("Library/Keychains", StringComparison.Ordinal)
+            || relative.StartsWith("Library/Mail", StringComparison.Ordinal)
+            || relative.StartsWith("Library/Containers/com.apple", StringComparison.Ordinal)
+            || relative.StartsWith("Library/Group Containers/group.com.apple", StringComparison.Ordinal))
+            return false;
+        return true;
+    }
+
+    private void RebuildCleanCandidates()
+    {
+        _candidates.Clear();
+        _aiCandidatesPanel.Children.Clear();
+        if (_result == null)
+        {
+            _aiCandidatesPanel.Children.Add(new TextBlock { Text = "还没有扫描结果：先点右上角「开始扫描」后，这里会列出可勾选的清理项目。", FontSize = 12, Opacity = 0.6, TextWrapping = TextWrapping.Wrap });
+            UpdateAiCleanSummary();
+            return;
+        }
+        foreach (var target in CleanTargets)
+        {
+            _result.TargetSizes.TryGetValue(target.Name, out var size);
+            if (size <= 0) continue;
+            var full = Path.Combine(_home, target.RelPath);
+            AddCleanCandidate(new CleanCandidate
+            {
+                Target = target,
+                Name = target.Name,
+                Path = full,
+                Size = size,
+                Caution = target.Caution
+            }, $"{target.Name} · {FormatBytes(size)}  [{(target.Caution ? "需确认" : "可放心清理")}]");
+        }
+        foreach (var item in _result.TopFiles)
+        {
+            if (!IsUserCleanablePath(item.Path)) continue;
+            AddCleanCandidate(new CleanCandidate
+            {
+                Name = Path.GetFileName(item.Path),
+                Path = item.Path,
+                Size = item.Size,
+                Caution = true
+            }, $"大文件：{Path.GetFileName(item.Path)} · {FormatBytes(item.Size)} · {ShortPath(Path.GetDirectoryName(item.Path) ?? "")}  [需确认]");
+        }
+        if (_candidates.Count == 0)
+            _aiCandidatesPanel.Children.Add(new TextBlock { Text = "没有发现可清理的缓存或用户目录大文件。", FontSize = 12, Opacity = 0.6 });
+        UpdateAiCleanSummary();
+    }
+
+    private void AddCleanCandidate(CleanCandidate candidate, string label)
+    {
+        var box = new CheckBox { Content = label, IsChecked = false, FontSize = 12.5 };
+        ToolTip.SetTip(box, candidate.Path);
+        box.IsCheckedChanged += (_, _) => UpdateAiCleanSummary();
+        candidate.Box = box;
+        _candidates.Add(candidate);
+        _aiCandidatesPanel.Children.Add(box);
+    }
+
+    private void SelectCandidates(bool safeOnly)
+    {
+        foreach (var candidate in _candidates)
+        {
+            if (candidate.Box == null) continue;
+            candidate.Box.IsChecked = safeOnly && candidate.Target != null && !candidate.Caution;
+        }
+        UpdateAiCleanSummary();
+    }
+
+    private void UpdateAiCleanSummary()
+    {
+        var chosen = _candidates.Where(item => item.Box.IsChecked == true).ToList();
+        var total = chosen.Sum(item => item.Size);
+        _aiCleanButton.IsEnabled = !_cleaning && chosen.Count > 0;
+        _aiCleanButton.Content = chosen.Count > 0
+            ? $"一键清理所选（{chosen.Count} 项 · {FormatBytes(total)}）"
+            : "一键清理所选";
+        _aiSummaryText.Text = chosen.Count > 0
+            ? $"已选 {chosen.Count} 项，预计释放 {FormatBytes(total)}；点「一键清理所选」后还会再确认一次，全部先移入废纸篓，可随时放回。"
+            : "未选择任何项目。默认不勾选；确认不再需要的缓存或大文件再勾选，清理全部进入废纸篓。";
+    }
+
+    private async Task ExecuteSelectedCleanupAsync()
+    {
+        if (_cleaning || _result == null) return;
+        var chosen = _candidates.Where(item => item.Box.IsChecked == true).ToList();
+        if (chosen.Count == 0) return;
+        var total = chosen.Sum(item => item.Size);
+        var cautionCount = chosen.Count(item => item.Caution);
+        var preview = string.Join("\n", chosen.Take(12).Select(item => $"• {item.Name}（{FormatBytes(item.Size)}）{(item.Caution ? " [需确认]" : "")}"));
+        var message = $"将把选中的 {chosen.Count} 项（共约 {FormatBytes(total)}）移入废纸篓：\n\n{preview}"
+            + (chosen.Count > 12 ? $"\n… 其余 {chosen.Count - 12} 项" : "")
+            + $"\n\n{(cautionCount > 0 ? $"其中 {cautionCount} 项为「需确认」内容，请确认已备份或不再需要。\n" : "")}不会永久删除，可在回收站放回。是否继续？";
+        if (!await ConfirmAsync("一键清理所选", message)) return;
+
+        _cleaning = true;
+        UpdateAiCleanSummary();
+        int ok = 0, fail = 0;
+        long freed = 0;
+        var failures = new List<string>();
+        var removedFiles = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            foreach (var candidate in chosen)
+            {
+                if (candidate.Target is { } target)
+                {
+                    var full = Path.Combine(_home, target.RelPath);
+                    int moved = 0, bad = 0;
+                    try
+                    {
+                        if (Directory.Exists(full))
+                        {
+                            foreach (var entry in Directory.EnumerateFileSystemEntries(full).ToArray())
+                            {
+                                if (MoveToTrash(entry)) moved++;
+                                else bad++;
+                            }
+                        }
+                        else if (File.Exists(full))
+                        {
+                            if (MoveToTrash(full)) moved++;
+                            else bad++;
+                        }
+                    }
+                    catch { bad++; }
+                    if (moved > 0)
+                    {
+                        ok++;
+                        freed += candidate.Size;
+                    }
+                    if (bad > 0)
+                    {
+                        fail++;
+                        failures.Add($"{candidate.Name}：{bad} 个子项未移动");
+                        var leftBytes = GetSize(full);
+                        _result.TargetSizes[target.Name] = leftBytes > 0 ? leftBytes : 0;
+                    }
+                    else
+                    {
+                        _result.TargetSizes[target.Name] = 0;
+                    }
+                }
+                else
+                {
+                    if (MoveToTrash(candidate.Path))
+                    {
+                        ok++;
+                        freed += candidate.Size;
+                        removedFiles.Add(candidate.Path);
+                    }
+                    else
+                    {
+                        fail++;
+                        failures.Add(candidate.Name);
+                    }
+                }
+            }
+            if (removedFiles.Count > 0)
+                _result.TopFiles.RemoveAll(item => removedFiles.Contains(item.Path));
+            SaveCache(_result);
+            FillTargets(_result);
+            FillLargeFiles(_result.TopFiles);
+            FillLargeDirs(_result.TopDirs);
+            RenderVisualization(_result);
+            RebuildCleanCandidates();
+            _statusText.Text = fail > 0
+                ? $"一键清理：成功 {ok} 项（约 {FormatBytes(freed)}），{fail} 项部分失败" + (failures.Count > 0 ? $"（{string.Join("；", failures.Take(3))}）" : "")
+                : $"一键清理完成：{ok} 项已移入废纸篓，约 {FormatBytes(freed)}";
+            await RefreshTrashAsync();
+        }
+        finally
+        {
+            _cleaning = false;
+            UpdateAiCleanSummary();
+        }
+    }
 
     private async Task GenerateAiSuggestionsAsync()
     {
@@ -1071,17 +1374,17 @@ public sealed class StorageManagerWindow : Window
                 && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
             if (!configured || uri == null)
             {
-                _aiText.Text = "【内置规则建议】未检测到可用的 AI 模型配置（可在 设置 → Copilot 填写 API 地址、模型与 API Key 后重新生成，将改为模型分析）\n\n" + BuildRuleAdvice(_result);
+                _aiText.Text = "内置规则建议（未配置 AI 模型：可在 设置 → Copilot 填写 API 地址、模型与 Key 后重新生成模型建议）\n\n" + BuildRuleAdvice(_result);
                 return;
             }
             try
             {
                 var advice = await RequestAiAdviceAsync(uri, model, key!, BuildAiPrompt(_result));
-                _aiText.Text = $"【AI 建议 · {model}】基于本机扫描摘要生成，仅供参考；删除前请自行确认，清理都会先进入废纸篓。\n\n{advice}";
+                _aiText.Text = $"AI 建议 · {model}\n\n{advice}\n\n以上为模型建议，仅供参考；请在下方勾选要清理的项目后点「一键清理所选」，清理都会先进入废纸篓。";
             }
             catch (Exception ex)
             {
-                _aiText.Text = $"AI 建议生成失败：{ex.Message}\n\n已回退为内置规则建议：\n\n{BuildRuleAdvice(_result)}";
+                _aiText.Text = $"模型建议请求失败：{ex.Message}\n\n已改用内置规则建议：\n\n{BuildRuleAdvice(_result)}";
             }
         }
         finally
@@ -1111,16 +1414,16 @@ public sealed class StorageManagerWindow : Window
         var sb = new StringBuilder();
         sb.AppendLine($"扫描范围：整机 /（跳过 /System、/Volumes、/dev 等系统只读卷）；扫描时间 {result.ScannedAt.LocalDateTime:yyyy-MM-dd HH:mm}。");
         sb.AppendLine($"共 {result.FileCount:N0} 个文件，合计 {FormatBytes(result.TotalBytes)}，无权限跳过 {result.Skipped} 处。");
-        sb.AppendLine($"云端文件（iCloud 云盘 / Mobile Documents / CloudStorage）：{result.CloudFiles:N0} 个，{FormatBytes(result.CloudBytes)}。这些是云端/占位文件，无需清理，不要建议删除它们。");
+        sb.AppendLine($"iCloud / 云盘本地副本：{result.CloudFiles:N0} 个，{FormatBytes(result.CloudBytes)}（占用本地空间；不要建议直接删除，如需释放可建议在访达用「移除下载」保留云端）。纯云端占位（未下载本地）：{result.CloudPlaceholderFiles:N0} 个，{FormatBytes(result.CloudPlaceholderBytes)}（几乎不占本地空间，无需清理）。");
         sb.AppendLine($"文件类型分布：{string.Join("、", result.Categories.OrderByDescending(p => p.Value).Where(p => p.Value > 0).Select(p => $"{p.Key} {FormatBytes(p.Value)}"))}。");
         sb.AppendLine("可清理目标（名称 | 大小 | 风险 | 说明）：");
         foreach (var target in CleanTargets)
         {
             result.TargetSizes.TryGetValue(target.Name, out var size);
-            sb.AppendLine($"- {target.Name} | {(size > 0 ? FormatBytes(size) : "不存在")} | {(target.Caution ? "需确认" : "可清理")} | {target.Explanation}");
+            sb.AppendLine($"- {target.Name} | {(size > 0 ? FormatBytes(size) : "不存在")} | {(target.Caution ? "需确认" : "可放心清理")} | {target.Explanation}");
         }
-        sb.AppendLine("大文件 Top（已排除云端路径）：");
-        foreach (var item in result.TopFiles.Where(item => !IsCloudPath(item.Path)).Take(12))
+        sb.AppendLine("用户目录大文件 Top（已排除 iCloud 云盘与系统目录）：");
+        foreach (var item in result.TopFiles.Where(item => IsUserCleanablePath(item.Path)).Take(12))
             sb.AppendLine($"- {ShortPath(item.Path)} | {FormatBytes(item.Size)}");
         sb.AppendLine("目录占用 Top 8：");
         foreach (var item in result.TopDirs.Take(8))
@@ -1130,7 +1433,7 @@ public sealed class StorageManagerWindow : Window
 
     private string BuildRuleAdvice(ScanResult result)
     {
-        var sb = new StringBuilder();
+        var lines = new List<string>();
         long safeSum = 0, cautionSum = 0;
         var rows = new List<(CleanTarget Target, long Size)>();
         foreach (var target in CleanTargets)
@@ -1140,34 +1443,39 @@ public sealed class StorageManagerWindow : Window
             rows.Add((target, size));
             if (target.Caution) cautionSum += size; else safeSum += size;
         }
-        sb.AppendLine($"预计可释放：🟢 可清理约 {FormatBytes(safeSum)}；🟡 需确认约 {FormatBytes(cautionSum)}（合计 {FormatBytes(safeSum + cautionSum)}）。");
-        if (rows.Count > 0)
+        lines.Add($"预计可释放：可放心清理约 {FormatBytes(safeSum)}，需确认项目约 {FormatBytes(cautionSum)}（合计 {FormatBytes(safeSum + cautionSum)}）。");
+        var step = 1;
+        if (rows.Any(r => !r.Target.Caution))
         {
-            sb.AppendLine();
-            sb.AppendLine("1. 先处理可清理缓存：");
+            lines.Add($"{step++}. 先清理可自动重建的缓存（风险低）：");
             foreach (var (target, size) in rows.Where(r => !r.Target.Caution).OrderByDescending(r => r.Size))
-                sb.AppendLine($"   🟢 {target.Name}：{FormatBytes(size)} —— {target.Explanation}");
-            if (rows.Any(r => r.Target.Caution))
-            {
-                sb.AppendLine("2. 再逐项确认这些内容（可能含历史版本/归档，删前确认）：");
-                foreach (var (target, size) in rows.Where(r => r.Target.Caution).OrderByDescending(r => r.Size))
-                    sb.AppendLine($"   🟡 {target.Name}：{FormatBytes(size)} —— {target.Explanation}");
-            }
+                lines.Add($"   • {target.Name}：{FormatBytes(size)} —— {target.Explanation}");
         }
-        var bigFiles = result.TopFiles.Where(item => !IsCloudPath(item.Path) && item.Size >= 512L * 1024 * 1024).Take(4).ToList();
+        if (rows.Any(r => r.Target.Caution))
+        {
+            lines.Add($"{step++}. 逐项确认后再清理（可能含历史版本/归档/需重新下载）：");
+            foreach (var (target, size) in rows.Where(r => r.Target.Caution).OrderByDescending(r => r.Size))
+                lines.Add($"   • {target.Name}：{FormatBytes(size)} —— {target.Explanation}");
+        }
+        var bigFiles = result.TopFiles.Where(item => IsUserCleanablePath(item.Path) && item.Size >= 512L * 1024 * 1024).Take(4).ToList();
         if (bigFiles.Count > 0)
         {
-            sb.AppendLine();
-            sb.AppendLine("3. 值得检查的大文件（≥512 MB）：");
+            lines.Add($"{step++}. 值得检查的用户目录大文件（≥512 MB，系统/虚拟机镜像已排除）：");
             foreach (var (path, size) in bigFiles)
-                sb.AppendLine($"   • {FormatBytes(size)}  {ShortPath(path)}");
+                lines.Add($"   • {FormatBytes(size)}  {ShortPath(path)}");
         }
-        sb.AppendLine();
-        sb.AppendLine(result.CloudFiles > 0
-            ? $"☁ 云端文件 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}）：属于 iCloud / 云端占位，无需清理，已从以上建议排除。"
-            : "☁ 未发现云端文件。");
-        sb.AppendLine("💾 微信聊天文件、WPS 备份可先用「备份微信 / WPS 到 U 盘」复制到外置卷，再决定是否清理本机副本；清理一律先进入废纸篓，可放回。");
-        return sb.ToString();
+        if (result.CloudFiles > 0 || result.CloudPlaceholderFiles > 0)
+        {
+            lines.Add($"{step++}. iCloud 云盘说明：");
+            if (result.CloudFiles > 0)
+                lines.Add($"   • 云盘本地副本 {result.CloudFiles:N0} 个（{FormatBytes(result.CloudBytes)}）占用本地空间；直接删除会同步到其他设备，不建议。如需腾空间，可在访达对其「移除下载」保留云端。");
+            if (result.CloudPlaceholderFiles > 0)
+                lines.Add($"   • 纯云端占位 {result.CloudPlaceholderFiles:N0} 个（{FormatBytes(result.CloudPlaceholderBytes)}）尚未下载本地，几乎不占空间，无需清理。");
+        }
+        if (step == 1)
+            lines.Add("没有发现明显可清理的缓存或用户目录大文件。");
+        lines.Add("备份提醒：微信附件、WPS 备份可先用下方「备份微信 / WPS 到 U 盘」增量复制到外置卷，再决定是否清理本机副本；清理一律先进入废纸篓，可放回。");
+        return string.Join("\n", lines);
     }
 
     private static string EscapeJson(string value)
@@ -1196,11 +1504,11 @@ public sealed class StorageManagerWindow : Window
     private static async Task<string> RequestAiAdviceAsync(Uri endpoint, string model, string key, string prompt)
     {
         var url = endpoint.ToString().TrimEnd('/') + "/chat/completions";
-        const string system = "你是谨慎的 macOS 磁盘空间清理顾问。只根据用户提供的本机扫描摘要给中文建议，绝不声称已执行任何操作。"
-            + "要求：1) 按安全顺序排序：先🟢可清理缓存，再🟡需确认项；2) 每项写明预估可释放空间与一句理由；"
-            + "3) 不要建议删除系统文件、应用程序本体、个人文档原件、照片原件或 iCloud/云端占位文件（云端文件明确说明无需清理）；"
-            + "4) 提醒微信/WPS 等重要资料可先备份再清理；5) 控制在 6 条以内，最后给出一句预计可释放范围；"
-            + "6) 用简洁纯文本分点回答，不要使用 Markdown 表格。";
+        const string system = "你是谨慎的 macOS 磁盘空间清理顾问。只根据用户提供的本机扫描摘要给中文建议，绝不声称已执行任何操作。要求："
+            + "1) 先列可放心清理的缓存（可重建），再列需确认项；2) 每项写明预估可释放空间与一句理由；"
+            + "3) 不要建议删除系统文件、应用程序本体、个人文档原件、照片原件；iCloud 云盘本地副本不要建议直接删除（可建议在访达「移除下载」保留云端）；纯云端占位几乎不占空间无需清理；"
+            + "4) 微信/WPS 等重要资料提示先用 U 盘备份功能备份再清理；5) 最多 6 条，最后给一句预计可释放范围；"
+            + "6) 用简洁纯文本分条（1. 2. 或 • 开头），不要 Markdown 标记（不要星号、反引号、井号），不要表情符号。";
         var payload = "{\"model\":" + EscapeJson(model) + ",\"temperature\":0.2,\"messages\":[{\"role\":\"system\",\"content\":"
             + EscapeJson(system) + "},{\"role\":\"user\",\"content\":" + EscapeJson(prompt) + "}]}";
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
@@ -1220,7 +1528,114 @@ public sealed class StorageManagerWindow : Window
 
     private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max] + "…";
 
-    // ── 备份微信 / WPS 到 U 盘（参考 ZSpace 备份方案） ─────────
+    // ── 备份微信 / WPS 到 U 盘（参考 ZSpace 备份方案，增量 + 权限可见） ──
+
+    private string ManualSourcesFile => Path.Combine(CacheDirectory, "backup-manual-sources.txt");
+    private string LastVolumeFile => Path.Combine(CacheDirectory, "backup-last-volume.txt");
+
+    private void LoadManualSources()
+    {
+        try
+        {
+            if (!File.Exists(ManualSourcesFile)) return;
+            foreach (var line in File.ReadAllLines(ManualSourcesFile, Encoding.UTF8))
+            {
+                var path = line.Trim();
+                if (path.Length > 0 && !_manualBackupPaths.Contains(path)) _manualBackupPaths.Add(path);
+            }
+        }
+        catch { }
+    }
+
+    private void SaveManualSources()
+    {
+        try
+        {
+            Directory.CreateDirectory(CacheDirectory);
+            File.WriteAllLines(ManualSourcesFile, _manualBackupPaths.Select(SanitizeField).ToArray(), new UTF8Encoding(false));
+        }
+        catch { }
+    }
+
+    private static string SanitizeKey(string value)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in value)
+            sb.Append(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_');
+        var text = sb.ToString().Trim('_');
+        if (text.Length == 0) text = "item";
+        return text.Length > 28 ? text[..28] : text;
+    }
+
+    private async Task AddManualFolderAsync()
+    {
+        try
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "选择要备份的文件夹",
+                AllowMultiple = true
+            });
+            var added = 0;
+            foreach (var folder in folders)
+            {
+                var path = folder.TryGetLocalPath();
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                path = path.TrimEnd(Path.DirectorySeparatorChar);
+                if (path.Length == 0) continue;
+                if (!_manualBackupPaths.Contains(path))
+                {
+                    _manualBackupPaths.Add(path);
+                    added++;
+                }
+            }
+            if (added > 0)
+            {
+                SaveManualSources();
+                RefreshBackupSources();
+            }
+        }
+        catch (Exception ex)
+        {
+            _backupDetectText.Text = $"选择文件夹失败：{ex.Message}";
+        }
+    }
+
+    private static (long Size, int Files) MeasureBackupSource(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                var info = new FileInfo(path);
+                return (info.Length, 1);
+            }
+            if (!Directory.Exists(path)) return (-1, 0);
+            long size = 0;
+            int count = 0;
+            var options = new EnumerationOptions
+            {
+                IgnoreInaccessible = true,
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint
+            };
+            foreach (var file in Directory.EnumerateFiles(path, "*", options))
+            {
+                try
+                {
+                    var info = new FileInfo(file);
+                    size += info.Length;
+                    count++;
+                }
+                catch { }
+            }
+            return (size, count);
+        }
+        catch
+        {
+            return (-1, 0);
+        }
+    }
 
     private void RefreshBackupVolumes()
     {
@@ -1241,6 +1656,11 @@ public sealed class StorageManagerWindow : Window
         }
         catch { }
         var previous = (_backupVolumeBox.SelectedItem as BackupVolume)?.Root;
+        if (string.IsNullOrEmpty(previous))
+        {
+            try { if (File.Exists(LastVolumeFile)) previous = File.ReadAllText(LastVolumeFile).Trim(); }
+            catch { }
+        }
         _backupVolumeBox.ItemsSource = volumes;
         var selected = volumes.FirstOrDefault(v => v.Root == previous) ?? volumes.FirstOrDefault();
         _backupVolumeBox.SelectedItem = selected;
@@ -1253,8 +1673,17 @@ public sealed class StorageManagerWindow : Window
         {
             var writable = CheckWritable(volume.Root);
             _backupDestText.Text = writable
-                ? $"备份位置：{volume.Root}/MacExplorerBackup/<时间戳>/…（各来源分目录存放，不覆盖旧备份）"
+                ? $"备份位置：{volume.Root}/MacExplorerBackup/<来源>/…（固定目录增量更新；首次写入校验文件后开始复制）"
                 : $"注意：{volume.Root} 当前不可写入，请检查 U 盘是否已解锁/可用。";
+            if (writable)
+            {
+                try
+                {
+                    Directory.CreateDirectory(CacheDirectory);
+                    File.WriteAllText(LastVolumeFile, volume.Root, new UTF8Encoding(false));
+                }
+                catch { }
+            }
         }
         else
         {
@@ -1280,42 +1709,107 @@ public sealed class StorageManagerWindow : Window
     private void RefreshBackupSources()
     {
         _backupSourcesPanel.Children.Clear();
-        _backupChecks.Clear();
+        _backupRows.Clear();
+        _sourceStats.Clear();
+        var issues = new List<string>();
+        LoadManualSources();
 
-        void Add(string key, string display, string path)
+        void Add(string key, string label, string path, bool manual = false)
         {
-            var check = new CheckBox
+            if (_backupRows.Any(r => string.Equals(r.Path, path, StringComparison.Ordinal))) return;
+            var check = new CheckBox { Content = label, IsChecked = true, FontSize = 12.5 };
+            var pathText = new TextBlock
             {
-                Content = display,
-                IsChecked = true,
-                FontSize = 12.5,
-                Tag = path
+                Text = ShortPath(path),
+                FontSize = 11,
+                Opacity = 0.55,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(24, 0, 0, 0)
             };
-            ToolTip.SetTip(check, ShortPath(path));
-            _backupChecks.Add((check, key, display, path));
-            _backupSourcesPanel.Children.Add(check);
+            var left = new StackPanel { Spacing = 2 };
+            left.Children.Add(check);
+            left.Children.Add(pathText);
+            var sizeText = new TextBlock { Text = "统计中…", FontSize = 12, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0) };
+            var reveal = new Button { Content = "访达", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            reveal.Click += (_, _) => Reveal(path);
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            buttons.Children.Add(reveal);
+            if (manual)
+            {
+                var remove = new Button { Content = "移除", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+                remove.Click += (_, _) =>
+                {
+                    _manualBackupPaths.Remove(path);
+                    SaveManualSources();
+                    RefreshBackupSources();
+                };
+                buttons.Children.Add(remove);
+            }
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            row.Children.Add(left);
+            Grid.SetColumn(sizeText, 1);
+            row.Children.Add(sizeText);
+            Grid.SetColumn(buttons, 2);
+            row.Children.Add(buttons);
+            _backupSourcesPanel.Children.Add(row);
+            var item = new BackupRow { Box = check, Key = key, Label = label, Path = path, SizeText = sizeText, Manual = manual };
+            _backupRows.Add(item);
+            check.IsCheckedChanged += (_, _) => UpdateBackupPlanText();
         }
 
-        try
+        // 微信 4.x：~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<账号>/msg/{attach,video,file}
+        var weChatRoot = Path.Combine(_home, "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files");
+        if (Directory.Exists(weChatRoot))
         {
-            var weChatRoot = Path.Combine(_home, "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files");
-            if (Directory.Exists(weChatRoot))
+            try
             {
+                var found = 0;
                 foreach (var account in Directory.EnumerateDirectories(weChatRoot))
                 {
-                    var wxid = Path.GetFileName(account);
+                    var accountName = Path.GetFileName(account);
+                    if (accountName.Equals("Backup", StringComparison.OrdinalIgnoreCase) || accountName.Equals("all_users", StringComparison.OrdinalIgnoreCase)) continue;
                     var msg = Path.Combine(account, "msg");
-                    var file = Path.Combine(msg, "file");
                     var attach = Path.Combine(msg, "attach");
                     var video = Path.Combine(msg, "video");
-                    if (Directory.Exists(file)) Add($"WeChat-{wxid}-files", $"微信聊天文件 · {wxid}", file);
-                    if (Directory.Exists(attach)) Add($"WeChat-{wxid}-attach", $"微信图片附件 · {wxid}", attach);
-                    if (Directory.Exists(video)) Add($"WeChat-{wxid}-video", $"微信视频 · {wxid}", video);
+                    var file = Path.Combine(msg, "file");
+                    if (Directory.Exists(attach)) { Add($"WeChat-{accountName}-attach", $"微信图片与附件 · {accountName}", attach); found++; }
+                    if (Directory.Exists(video)) { Add($"WeChat-{accountName}-video", $"微信视频 · {accountName}", video); found++; }
+                    if (Directory.Exists(file)) { Add($"WeChat-{accountName}-files", $"微信聊天文件 · {accountName}", file); found++; }
+                }
+                if (found == 0)
+                    issues.Add("已找到微信数据目录，但未发现 attach / video / file 子目录（可能账号尚未接收过附件或文件）。");
+            }
+            catch (Exception ex)
+            {
+                issues.Add($"微信数据目录读取失败：{ex.GetType().Name} — {ex.Message}。若已安装微信，请到 系统设置 → 隐私与安全性 → 完全磁盘访问 中允许 Mac Explorer 后点「刷新」重新检测。");
+            }
+        }
+        else
+        {
+            issues.Add("未找到微信 4.x 数据目录（xwechat_files）。若已安装并登录微信，通常是 macOS 隐私权限拦截：请到 系统设置 → 隐私与安全性 → 完全磁盘访问 中允许 Mac Explorer 后点「刷新」，或点「添加文件夹…」手动选择。");
+        }
+
+        // 微信 3.x 旧布局（尽力发现，没有则忽略）
+        try
+        {
+            var oldBase = Path.Combine(_home, "Library/Containers/com.tencent.xinWeChat/Data/Library/Application Support/com.tencent.xinWeChat");
+            if (Directory.Exists(oldBase))
+            {
+                foreach (var version in Directory.EnumerateDirectories(oldBase).Take(10))
+                {
+                    foreach (var hash in Directory.EnumerateDirectories(version).Take(10))
+                    {
+                        var message = Path.Combine(hash, "Message");
+                        if (Directory.Exists(message)) Add($"WeChatLegacy-{SanitizeKey(Path.GetFileName(hash))}", "微信旧版聊天文件", message);
+                        var temp = Path.Combine(hash, "MessageTemp");
+                        if (Directory.Exists(temp)) Add($"WeChatLegacyTemp-{SanitizeKey(Path.GetFileName(hash))}", "微信旧版缓存附件", temp);
+                    }
                 }
             }
         }
         catch { }
 
+        // WPS
         try
         {
             var wpsRoot = Path.Combine(_home, "Library/Containers/com.kingsoft.wpsoffice.mac/Data");
@@ -1324,10 +1818,71 @@ public sealed class StorageManagerWindow : Window
             if (Directory.Exists(wpsBackup)) Add("WPS-Backup", "WPS 自动备份（历史版本副本）", wpsBackup);
             if (Directory.Exists(wpsCache)) Add("WPS-CloudCache", "WPS 云文档缓存（本地副本）", wpsCache);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            issues.Add($"WPS 目录读取失败：{ex.Message}");
+        }
 
-        if (_backupChecks.Count == 0)
-            _backupSourcesPanel.Children.Add(new TextBlock { Text = "未发现微信 / WPS 的数据目录（可能未安装、未登录，或路径已变化）。", FontSize = 12, Opacity = 0.6, TextWrapping = TextWrapping.Wrap });
+        // 手动添加的文件夹
+        foreach (var manualPath in _manualBackupPaths.ToArray())
+        {
+            if (!Directory.Exists(manualPath) && !File.Exists(manualPath))
+            {
+                issues.Add($"手动添加的文件夹已不存在：{ShortPath(manualPath)}");
+                continue;
+            }
+            var leaf = Path.GetFileName(manualPath.TrimEnd(Path.DirectorySeparatorChar));
+            if (string.IsNullOrEmpty(leaf)) leaf = manualPath;
+            Add($"Manual-{SanitizeKey(leaf)}-{Math.Abs(manualPath.GetHashCode() % 100000)}", $"手动文件夹 · {leaf}", manualPath, manual: true);
+        }
+
+        _backupDetectText.Text = issues.Count == 0
+            ? $"已发现 {_backupRows.Count} 个可备份来源（微信仅备份附件/文件，不含聊天数据库 db_storage）。"
+            : $"已发现 {_backupRows.Count} 个来源；需要注意：\n• " + string.Join("\n• ", issues);
+        if (_backupRows.Count == 0)
+            _backupSourcesPanel.Children.Add(new TextBlock { Text = "没有可备份的来源，可点「添加文件夹…」手动选择。", FontSize = 12, Opacity = 0.6, TextWrapping = TextWrapping.Wrap });
+
+        UpdateBackupPlanText();
+        if (_backupRows.Count == 0) return;
+        var snapshot = _backupRows.ToList();
+        _ = Task.Run(() =>
+        {
+            foreach (var row in snapshot)
+            {
+                var (size, files) = MeasureBackupSource(row.Path);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _sourceStats[row.Key] = (size, files);
+                    if (row.SizeText != null)
+                        row.SizeText.Text = size < 0 ? "不可读取" : $"{FormatBytes(size)} · {files:N0} 个文件";
+                    UpdateBackupPlanText();
+                });
+            }
+        });
+    }
+
+    private void UpdateBackupPlanText()
+    {
+        if (_backupPlanText == null || _backupRows == null) return;
+        var volume = _backupVolumeBox.SelectedItem as BackupVolume;
+        var selected = _backupRows.Where(row => row.Box.IsChecked == true).ToList();
+        long known = 0;
+        var unknown = 0;
+        foreach (var row in selected)
+        {
+            if (_sourceStats.TryGetValue(row.Key, out var stat)) known += stat.Size;
+            else unknown++;
+        }
+        if (volume == null)
+        {
+            _backupPlanText.Text = $"已选 {selected.Count} 个来源 · 预计 {FormatBytes(known)}{(unknown > 0 ? $"（另有 {unknown} 个统计中）" : "")} · 等待选择 U 盘";
+            _backupButton.IsEnabled = false;
+            return;
+        }
+        var insufficient = unknown == 0 && known > volume.FreeBytes;
+        _backupPlanText.Text = $"已选 {selected.Count} 个来源 · 预计 {FormatBytes(known)}{(unknown > 0 ? $"（另有 {unknown} 个统计中）" : "")} · U 盘可用 {FormatBytes(volume.FreeBytes)}"
+            + (insufficient ? " —— 空间不足，请更换更大的 U 盘或取消部分来源" : "");
+        _backupButton.IsEnabled = selected.Count > 0 && !insufficient;
     }
 
     private async Task ToggleBackupAsync()
@@ -1342,7 +1897,7 @@ public sealed class StorageManagerWindow : Window
             _backupStatusText.Text = "请先插入 U 盘并选择目标卷（挂载到 /Volumes）。";
             return;
         }
-        var selected = _backupChecks.Where(item => item.Box.IsChecked == true).ToList();
+        var selected = _backupRows.Where(row => row.Box.IsChecked == true).ToList();
         if (selected.Count == 0)
         {
             _backupStatusText.Text = "请至少勾选一个要备份的来源。";
@@ -1354,15 +1909,15 @@ public sealed class StorageManagerWindow : Window
             return;
         }
 
+        var destRoot = Path.Combine(volume.Root, "MacExplorerBackup");
         _backingUp = true;
         _backupButton.Content = "取消备份";
-        _backupStatusText.Text = "正在统计要备份的文件…";
+        _backupStatusText.Text = "正在枚举要备份的文件…";
         var cts = new CancellationTokenSource();
         _backupCts = cts;
-        var session = Path.Combine(volume.Root, "MacExplorerBackup", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
         try
         {
-            var files = new List<(string Source, string Key, string Relative)>();
+            var files = new List<BackupFile>();
             await Task.Run(() =>
             {
                 var options = new EnumerationOptions
@@ -1371,67 +1926,139 @@ public sealed class StorageManagerWindow : Window
                     RecurseSubdirectories = true,
                     AttributesToSkip = FileAttributes.ReparsePoint
                 };
-                foreach (var (_, key, _, sourcePath) in selected)
+                foreach (var row in selected)
                 {
                     cts.Token.ThrowIfCancellationRequested();
                     try
                     {
-                        foreach (var file in Directory.EnumerateFiles(sourcePath, "*", options))
+                        if (File.Exists(row.Path))
                         {
-                            cts.Token.ThrowIfCancellationRequested();
-                            files.Add((file, key, Path.GetRelativePath(sourcePath, file)));
+                            var info = new FileInfo(row.Path);
+                            files.Add(new BackupFile(row.Path, row.Key, Path.GetFileName(row.Path), info.Length, info.LastWriteTimeUtc.Ticks));
+                        }
+                        else
+                        {
+                            foreach (var file in Directory.EnumerateFiles(row.Path, "*", options))
+                            {
+                                cts.Token.ThrowIfCancellationRequested();
+                                long length = 0, mtime = 0;
+                                try
+                                {
+                                    var info = new FileInfo(file);
+                                    length = info.Length;
+                                    mtime = info.LastWriteTimeUtc.Ticks;
+                                }
+                                catch { }
+                                files.Add(new BackupFile(file, row.Key, Path.GetRelativePath(row.Path, file), length, mtime));
+                            }
                         }
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch { }
+                    catch (Exception ex)
+                    {
+                        var message = $"{row.Label} 枚举失败：{ex.Message}";
+                        Dispatcher.UIThread.Post(() => _backupStatusText.Text = message);
+                    }
                 }
             }, cts.Token);
 
-            Directory.CreateDirectory(session);
-            long doneBytes = 0, totalBytes = 0;
-            try { foreach (var f in files) totalBytes += new FileInfo(f.Source).Length; } catch { }
-            int done = 0, failed = 0;
+            Directory.CreateDirectory(destRoot);
+            var copied = 0;
+            var skipped = 0;
+            var failed = 0;
+            long copiedBytes = 0, skippedBytes = 0, totalBytes = 0;
+            foreach (var file in files) totalBytes += Math.Max(0, file.Length);
+            var errors = new List<string>();
             var lastReport = Environment.TickCount64;
             foreach (var file in files)
             {
                 cts.Token.ThrowIfCancellationRequested();
-                var destination = Path.Combine(session, file.Key, file.Relative);
+                var destination = Path.Combine(destRoot, SanitizeKey(file.Key), file.Relative);
                 try
                 {
-                    var parent = Path.GetDirectoryName(destination);
-                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                    File.Copy(file.Source, destination, overwrite: false);
-                    long length = 0;
-                    try { length = new FileInfo(file.Source).Length; } catch { }
-                    doneBytes += length;
-                    done++;
+                    var destInfo = new FileInfo(destination);
+                    if (destInfo.Exists && destInfo.Length == file.Length
+                        && Math.Abs(destInfo.LastWriteTimeUtc.Ticks - file.MtimeTicks) <= TimeSpan.TicksPerSecond * 2)
+                    {
+                        skipped++;
+                        skippedBytes += file.Length;
+                    }
+                    else
+                    {
+                        var parent = Path.GetDirectoryName(destination);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        File.Copy(file.Source, destination, overwrite: true);
+                        try { File.SetLastWriteTimeUtc(destination, new DateTime(file.MtimeTicks, DateTimeKind.Utc)); } catch { }
+                        copied++;
+                        copiedBytes += file.Length;
+                    }
                 }
                 catch (OperationCanceledException) { throw; }
-                catch { failed++; }
+                catch (Exception ex)
+                {
+                    failed++;
+                    if (errors.Count < 20) errors.Add($"{file.Relative}: {ex.Message}");
+                }
 
                 var now = Environment.TickCount64;
                 if (now - lastReport >= 400)
                 {
                     lastReport = now;
-                    var doneSnapshot = done;
+                    var copiedSnapshot = copied;
+                    var skippedSnapshot = skipped;
                     var failedSnapshot = failed;
-                    var bytesSnapshot = doneBytes;
                     var totalSnapshot = files.Count;
+                    var copiedBytesSnapshot = copiedBytes;
                     var totalBytesSnapshot = totalBytes;
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (_backingUp)
-                            _backupStatusText.Text = $"正在备份：{doneSnapshot + failedSnapshot}/{totalSnapshot} 个文件 · 已复制 {FormatBytes(bytesSnapshot)} / {FormatBytes(totalBytesSnapshot)}";
+                            _backupStatusText.Text = $"正在增量备份：{copiedSnapshot + skippedSnapshot + failedSnapshot}/{totalSnapshot} 个文件 · 新复制 {FormatBytes(copiedBytesSnapshot)} · 跳过 {skippedSnapshot} · 失败 {failedSnapshot}（共 {FormatBytes(totalBytesSnapshot)}）";
                     });
                 }
             }
+
+            // 写 manifest 与说明，便于校验与还原
+            try
+            {
+                var manifest = new StringBuilder();
+                manifest.Append("{\n");
+                manifest.Append($"  \"lastBackupAt\": \"{DateTime.Now:yyyy-MM-dd HH:mm:ss}\",\n");
+                manifest.Append($"  \"targetRoot\": {EscapeJson(destRoot)},\n");
+                manifest.Append($"  \"copied\": {copied},\n  \"skipped\": {skipped},\n  \"failed\": {failed},\n  \"bytesCopied\": {copiedBytes},\n  \"totalSelectedFiles\": {files.Count},\n");
+                manifest.Append("  \"sources\": [");
+                manifest.Append(string.Join(", ", selected.Select(row => $"{{\"key\": {EscapeJson(SanitizeKey(row.Key))}, \"source\": {EscapeJson(ShortPath(row.Path))}}}")));
+                manifest.Append("],\n  \"errors\": [");
+                manifest.Append(string.Join(", ", errors.Take(10).Select(EscapeJson)));
+                manifest.Append("]\n}\n");
+                File.WriteAllText(Path.Combine(destRoot, "manifest.json"), manifest.ToString(), new UTF8Encoding(false));
+            }
+            catch { }
+            try
+            {
+                var readme = Path.Combine(destRoot, "README.txt");
+                if (!File.Exists(readme))
+                    File.WriteAllText(readme,
+                        "Mac Explorer 备份目录（增量备份）\r\n"
+                        + "====================================\r\n\r\n"
+                        + "按来源分目录保存，例如 WeChat-<账号>-attach\\、WPS-Backup\\ 等；目录内保持原始相对路径和修改时间。\r\n"
+                        + "再次备份会跳过大小和修改时间一致的文件，只复制新增或变化的内容。\r\n"
+                        + "还原：退出对应应用（微信/WPS），将各来源目录里的内容拷回原来的源路径覆盖即可；建议先另存。\r\n"
+                        + "说明：不包含微信聊天数据库 db_storage；微信附件中的 .dat 为微信加密原样保存，需要由微信客户端自身读取。\r\n"
+                        + "manifest.json 记录最近一次备份的时间、复制/跳过/失败数量和错误摘要。\r\n",
+                        new UTF8Encoding(false));
+            }
+            catch { }
+
+            _lastBackupRoot = destRoot;
+            _backupRevealButton.IsEnabled = true;
             _backupStatusText.Text = failed > 0
-                ? $"备份完成：成功 {done} 个文件（{FormatBytes(doneBytes)}），{failed} 个失败（可能正被占用）；位置：{session}"
-                : $"备份完成：{done} 个文件 · {FormatBytes(doneBytes)} → {session}";
+                ? $"备份完成：新复制 {copied} 个（{FormatBytes(copiedBytes)}），跳过已是最新 {skipped} 个，{failed} 个失败（可能被占用）；位置：{destRoot}"
+                : $"备份完成：新复制 {copied} 个（{FormatBytes(copiedBytes)}），跳过已是最新 {skipped} 个；位置：{destRoot}";
         }
         catch (OperationCanceledException)
         {
-            _backupStatusText.Text = $"已取消备份（已复制的文件保留在 {session}）。";
+            _backupStatusText.Text = $"已取消备份（已复制的内容保留在 {destRoot}，未写入本次 manifest）。";
         }
         catch (Exception ex)
         {
@@ -1443,6 +2070,7 @@ public sealed class StorageManagerWindow : Window
             _backupButton.Content = "开始备份所选";
             _backupCts = null;
             cts.Dispose();
+            UpdateBackupPlanText();
         }
     }
 
@@ -1548,6 +2176,8 @@ public sealed class StorageManagerWindow : Window
         public int Skipped;
         public long CloudBytes;
         public long CloudFiles;
+        public long CloudPlaceholderBytes;
+        public long CloudPlaceholderFiles;
         public List<(string Path, long Size)> TopFiles = [];
         public List<(string Path, long Size)> TopDirs = [];
         public Dictionary<string, long> Categories = [];
@@ -1627,7 +2257,12 @@ public sealed class StorageManagerWindow : Window
                         catch { }
                         total += length;
                         _filesSeen++;
-                        if (IsCloudPath(file.FullName))
+                        if (file.Name.EndsWith(".icloud", StringComparison.OrdinalIgnoreCase))
+                        {
+                            _result.CloudPlaceholderBytes += length;
+                            _result.CloudPlaceholderFiles++;
+                        }
+                        else if (IsCloudPath(file.FullName))
                         {
                             _result.CloudBytes += length;
                             _result.CloudFiles++;
