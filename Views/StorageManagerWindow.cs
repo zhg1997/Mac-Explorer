@@ -236,6 +236,7 @@ public sealed class StorageManagerWindow : Window
 
     private static SolidColorBrush Brush(Color color) => new(color);
     private static SolidColorBrush Tint(Color color, byte alpha) => new(Color.FromArgb(alpha, color.R, color.G, color.B));
+    private static Color TintColor(Color color, byte alpha) => Color.FromArgb(alpha, color.R, color.G, color.B);
 
     private static Button PillButton(string text, Color? background = null, Color? foreground = null, double fontSize = 12)
     {
@@ -337,7 +338,7 @@ public sealed class StorageManagerWindow : Window
         selectSafe.Click += (_, _) => SelectCandidates(safeOnly: true);
         var clearAll = PillButton("全部取消", AltColor, TextColor);
         clearAll.Click += (_, _) => SelectCandidates(safeOnly: false);
-        _aiCleanButton = PillButton("一键清理所选", Tint(AccentColor, 26), AccentColor);
+        _aiCleanButton = PillButton("一键清理所选", TintColor(AccentColor, 26), AccentColor);
         _aiCleanButton.Click += async (_, _) => await ExecuteSelectedCleanupAsync();
         foreach (var button in new[] { _aiButton, selectSafe, clearAll, _aiCleanButton })
         {
@@ -979,7 +980,7 @@ public sealed class StorageManagerWindow : Window
 
             var revealButton = PillButton("访达", AltColor, TextColor);
             revealButton.IsEnabled = exists;
-            var trashButton = PillButton("移到废纸篓", Tint(DangerColor, 24), DangerColor);
+            var trashButton = PillButton("移到废纸篓", TintColor(DangerColor, 24), DangerColor);
             trashButton.IsEnabled = cachedSize is > 0;
             revealButton.Click += (_, _) => Reveal(full);
             trashButton.Click += async (_, _) => await CleanTargetAsync(target, full, sizeText, trashButton);
@@ -1069,7 +1070,7 @@ public sealed class StorageManagerWindow : Window
             }
             catch { }
         };
-        var emptyButton = PillButton("清空回收站", Tint(DangerColor, 24), DangerColor);
+        var emptyButton = PillButton("清空回收站", TintColor(DangerColor, 24), DangerColor);
         emptyButton.IsEnabled = count > 0;
         emptyButton.Click += async (_, _) => await EmptyTrashAsync(emptyButton);
         buttons.Children.Add(openButton);
@@ -1150,7 +1151,7 @@ public sealed class StorageManagerWindow : Window
         _scanCts = cts;
         _scanning = true;
         _scanButton.Content = "取消扫描";
-        _scanButton.Background = Brush(Tint(DangerColor, 40));
+        _scanButton.Background = Brush(TintColor(DangerColor, 40));
         _scanButton.Foreground = Brush(DangerColor);
         _scanProgress.IsVisible = true;
         _statusText.Text = "正在扫描整机磁盘（只读）…";
@@ -1267,7 +1268,7 @@ public sealed class StorageManagerWindow : Window
             }
             else
             {
-                trashButton = PillButton("移到废纸篓", Tint(DangerColor, 24), DangerColor);
+                trashButton = PillButton("移到废纸篓", TintColor(DangerColor, 24), DangerColor);
                 actions.Children.Add(trashButton);
             }
 
@@ -1915,7 +1916,7 @@ public sealed class StorageManagerWindow : Window
             buttons.Children.Add(reveal);
             if (manual)
             {
-                var remove = PillButton("移除", Tint(DangerColor, 24), DangerColor, 11.5);
+                var remove = PillButton("移除", TintColor(DangerColor, 24), DangerColor, 11.5);
                 remove.Click += (_, _) =>
                 {
                     _manualBackupPaths.Remove(path);
