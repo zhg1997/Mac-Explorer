@@ -2724,6 +2724,30 @@ public partial class FileListViewModel : ObservableObject, IDisposable
             });
         }
 
+        // Top-level AirDrop: same eligibility as the context-menu file tools, so it only shows
+        // for local files that can actually be sent (never remote, virtual, archive, trash or browse-only).
+        var airDropEntries = NormalizeTreeOperationEntries(contextEntries);
+        if (_airDropService?.IsSupported == true
+            && !isRemote && !entry.IsVirtual && !IsArchiveView && !IsTrashActive && !IsBrowseOnly
+            && airDropEntries.Count > 0
+            && airDropEntries.All(IsUsableLocalEntry)
+            && airDropEntries.All(item => Path.IsPathFullyQualified(item.FullPath)))
+        {
+            var airDropPaths = airDropEntries.Select(item => item.FullPath).ToArray();
+            actions.Add(new ContextMenuAction
+            {
+                Label = LocalizationText.Get("airdrop.send"),
+                IconImage = AirDropIcon.Value,
+                Tag = "airdrop-send-top",
+                Execute = () =>
+                {
+                    // Let the context menu close before AppKit presents its sharing sheet.
+                    Dispatcher.UIThread.Post(() => _ = SendAirDropAsync(airDropPaths));
+                    return Task.CompletedTask;
+                }
+            });
+        }
+
         if (_contextMenuService != null && includeDynamicActions)
         {
             var openWith = isRemote
@@ -2783,19 +2807,6 @@ public partial class FileListViewModel : ObservableObject, IDisposable
         {
             var paths = operationEntries.Select(item => item.FullPath).ToArray();
             var sendItems = new List<ContextMenuAction>();
-            if (_airDropService?.IsSupported == true)
-                sendItems.Add(new ContextMenuAction
-                {
-                    Label = LocalizationText.Get("airdrop.send"),
-                    IconImage = AirDropIcon.Value,
-                    Tag = "airdrop-send",
-                    Execute = () =>
-                    {
-                        // Let the context menu close before AppKit presents its sharing sheet.
-                        Dispatcher.UIThread.Post(() => _ = SendAirDropAsync(paths));
-                        return Task.CompletedTask;
-                    }
-                });
             if (_localSendService is { Enabled: true } localSend)
                 sendItems.Add(new ContextMenuAction
                 {
