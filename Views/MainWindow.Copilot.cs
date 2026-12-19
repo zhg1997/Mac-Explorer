@@ -816,8 +816,8 @@ public partial class MainWindow
             copyItem.Click += async (_, _) =>
             {
                 var latest = content.Tag as string ?? text;
-                if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-                    await clipboard.SetTextAsync(latest);
+                var clipboard = App.Services.GetRequiredService<IClipboardService>();
+                await clipboard.CopyTextAsync(latest);
             };
             var menu = new ContextMenu();
             menu.Items.Add(copyItem);
